@@ -135,6 +135,18 @@ struct MainTabView: View {
             } else {
                 confirmSimulatedLocation(from: url)
             }
+        case "tag", "day":
+            guard let plan = DayPlanLink.plan(from: url) else {
+                showAlert(
+                    title: "Tag-Link ungültig",
+                    message: "Der Link enthält keinen gültigen Tagesplan.",
+                    showOk: true
+                )
+                return
+            }
+            DayPlanInbox.shared.pending = plan
+            openFeature(id: AppFeature.location.id)
+            NotificationCenter.default.post(name: .dayPlanReceived, object: nil)
         case "clear-location", "stop-location":
             pendingLocationAction = .clear
         default:

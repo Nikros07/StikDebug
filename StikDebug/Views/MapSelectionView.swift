@@ -1142,7 +1142,11 @@ struct LocationSimulationView: View {
         ) { result in
             importCoordinates(result)
         }
+        .onReceive(NotificationCenter.default.publisher(for: .dayPlanReceived).receive(on: DispatchQueue.main)) { _ in
+            takePendingDayPlan()
+        }
         .onAppear {
+            takePendingDayPlan()
             loadBookmarks()
             if let routeCoordinates = simulationSession.routeCoordinates {
                 coordinate = nil
@@ -1723,6 +1727,14 @@ struct LocationSimulationView: View {
     }
 
     // MARK: Tagesplan
+
+    // Tag, der per Link (stikdebug://tag?d=…) angekommen ist, zur Bestätigung anzeigen
+    private func takePendingDayPlan() {
+        guard let plan = DayPlanInbox.shared.pending else { return }
+        DayPlanInbox.shared.pending = nil
+        dayPlan = plan
+        showDaySheet = true
+    }
 
     private func startDay(_ plan: DayPlan) {
         guard pairingExists, !isBusy else { return }

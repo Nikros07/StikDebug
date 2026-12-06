@@ -132,3 +132,36 @@ enum DayPlanFile {
         return plan
     }
 }
+
+// Übergabe eines Tages per Link: stikdebug://tag?d=<base64url-JSON>
+final class DayPlanInbox {
+    static let shared = DayPlanInbox()
+    var pending: DayPlan?
+    private init() {}
+}
+
+extension Notification.Name {
+    static let dayPlanReceived = Notification.Name("dayPlanReceived")
+}
+
+enum DayPlanLink {
+    static func plan(from url: URL) -> DayPlan? {
+        guard let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
+              var encoded = items.first(where: { $0.name == "d" })?.value else {
+            return nil
+        }
+        encoded = encoded
+            .replacingOccurrences(of: "-", with: "+")
+            .replacingOccurrences(of: "_", with: "/")
+        while encoded.count % 4 != 0 {
+            encoded += "="
+        }
+        guard let data = Data(base64Encoded: encoded),
+              let plan = try? JSONDecoder().decode(DayPlan.self, from: data),
+              plan.format == "orte-tag-v1",
+              !plan.schritte.isEmpty else {
+            return nil
+        }
+        return plan
+    }
+}
