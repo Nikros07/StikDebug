@@ -32,6 +32,7 @@ jobs:
 
       - name: 3. Compile Project Archive
         run: |
+          set -o pipefail
           xcodebuild clean archive \
             -project StikDebug.xcodeproj \
             -scheme "StikDebug" \
@@ -44,7 +45,7 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=NO \
             SWIFT_OPTIMIZATION_LEVEL="-Onone" \
-            IPHONEOS_DEPLOYMENT_TARGET=17.4
+            IPHONEOS_DEPLOYMENT_TARGET=17.4 2>&1 | tee build.log
 
       - name: 4. Package .app into .ipa
         run: |
@@ -76,3 +77,11 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh release create "$GITHUB_REF_NAME" StikDebug.ipa --title "$GITHUB_REF_NAME" --notes "IPA mit Tempo-Auswahl (Eve)" --repo "$GITHUB_REPOSITORY"
+
+      - name: 8. Publish build log on failure
+        if: failure()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          grep -E "error:|warning: unre|\*\* BUILD" build.log | head -80 > build-errors.txt || true
+          gh release create "buildlog-$GITHUB_RUN_ID" build-errors.txt build.log --title "Build-Log $GITHUB_RUN_ID" --notes "Fehlgeschlagener Build" --target "$GITHUB_SHA" --repo "$GITHUB_REPOSITORY"

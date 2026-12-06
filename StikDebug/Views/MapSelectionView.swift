@@ -52,114 +52,6 @@ private struct RoutePlaybackSample {
     let delayFromPrevious: TimeInterval
 }
 
-// Realistisches Tempo fuer importierte Routen (Eve-Patch):
-// Walk = 1.4 m/s (5 km/h), Jog = 2.8 m/s, Bike = 5.0 m/s, Road = altes Verhalten (Strassen-Tempolimit).
-private enum RoutePace: String, CaseIterable, Identifiable {
-    case walk, jog, bike, road
-
-    var id: String { rawValue }
-
-    var title: String {
-        switch self {
-        case .walk: return "Walk"
-        case .jog: return "Jog"
-        case .bike: return "Bike"
-        case .road: return "Road"
-        }
-    }
-
-    var metersPerSecond: CLLocationSpeed? {
-        switch self {
-        case .walk: return 1.4
-        case .jog: return 2.8
-        case .bike: return 5.0
-        case .road: return nil
-        }
-    }
-}
-
-// Baut Messpunkte im 1-Sekunden-Takt wie ein echtes GPS: das Tempo schwankt leicht,
-// und die Position wackelt etwa einen Meter seitlich zur Route.
-private func buildPacedSamples(
-    from coordinates: [CLLocationCoordinate2D],
-    baseSpeed: CLLocationSpeed
-) -> [RoutePlaybackSample] {
-    guard let first = coordinates.first, coordinates.count > 1 else { return [] }
-
-    let tick: TimeInterval = 1.0
-    let metersPerDegree = 111_320.0
-    var samples = [RoutePlaybackSample(coordinate: first, delayFromPrevious: 0)]
-
-    var speed = baseSpeed
-    var lateral = 0.0
-    var segmentIndex = 0
-    var segmentLength = CLLocation(latitude: coordinates[0].latitude, longitude: coordinates[0].longitude)
-        .distance(from: CLLocation(latitude: coordinates[1].latitude, longitude: coordinates[1].longitude))
-    var offsetInSegment = 0.0
-    var finished = false
-
-    while !finished {
-        // Tempo schwankt langsam um den Zielwert (75 % bis 125 %)
-        speed += (baseSpeed - speed) * 0.2 + Double.random(in: -0.08...0.08) * baseSpeed
-        speed = min(max(speed, baseSpeed * 0.75), baseSpeed * 1.25)
-
-        var step = speed * tick
-        while step > 0 {
-            let left = segmentLength - offsetInSegment
-            if step < left {
-                offsetInSegment += step
-                step = 0
-            } else {
-                step -= left
-                segmentIndex += 1
-                if segmentIndex >= coordinates.count - 1 {
-                    finished = true
-                    break
-                }
-                segmentLength = CLLocation(
-                    latitude: coordinates[segmentIndex].latitude,
-                    longitude: coordinates[segmentIndex].longitude
-                ).distance(from: CLLocation(
-                    latitude: coordinates[segmentIndex + 1].latitude,
-                    longitude: coordinates[segmentIndex + 1].longitude
-                ))
-                offsetInSegment = 0
-            }
-        }
-
-        if finished {
-            if let last = coordinates.last {
-                samples.append(RoutePlaybackSample(coordinate: last, delayFromPrevious: tick))
-            }
-            break
-        }
-
-        let start = coordinates[segmentIndex]
-        let end = coordinates[segmentIndex + 1]
-        let fraction = segmentLength > 0 ? offsetInSegment / segmentLength : 0
-        var point = interpolateCoordinate(from: start, to: end, fraction: fraction)
-
-        // seitliches Wackeln, weich (zieht sich zu einem neuen Zufallswert hin)
-        lateral += (Double.random(in: -1.0...1.0) - lateral) * 0.35
-        let cosLat = max(cos(start.latitude * .pi / 180), 0.01)
-        let dy = (end.latitude - start.latitude) * metersPerDegree
-        let dx = (end.longitude - start.longitude) * metersPerDegree * cosLat
-        let length = (dx * dx + dy * dy).squareRoot()
-        if length > 0 {
-            let east = -dy / length
-            let north = dx / length
-            point = CLLocationCoordinate2D(
-                latitude: point.latitude + (lateral * north) / metersPerDegree,
-                longitude: point.longitude + (lateral * east) / (metersPerDegree * cosLat)
-            )
-        }
-
-        samples.append(RoutePlaybackSample(coordinate: point, delayFromPrevious: tick))
-    }
-
-    return samples
-}
-
 private struct OpenStreetMapWay {
     let geometry: [CLLocationCoordinate2D]
     let speedLimitMetersPerSecond: CLLocationSpeed
@@ -864,10 +756,20 @@ struct LocationSimulationView: View {
     @State private var routePlan: RouteSimulationPlan?
     @State private var routePolyline: MKPolyline?
     @State private var routePlaybackSamples: [RoutePlaybackSample] = []
-    @AppStorage("routePace") private var routePaceRaw: String = RoutePace.walk.rawValue
+    @AppStorage("routePace") private var routePaceRaw: String = MotionMode.walk.rawValue
+    @AppStorage("motionIntensity") private var motionIntensityRaw: String = MotionIntensity.normal.rawValue
+    @State private var routeFromSearch = false
+    @State private var dayPlan: DayPlan?
+    @State private var showDaySheet = false
+    @State private var dayStatus: String?
 
-    private var routePace: RoutePace {
-        RoutePace(rawValue: routePaceRaw) ?? .walk
+    // nil = "Straße" (altes Verhalten: Tempo nach Tempolimit der Straße)
+    private var routeMode: MotionMode? {
+        MotionMode(rawValue: routePaceRaw)
+    }
+
+    private var motionIntensity: MotionIntensity {
+        MotionIntensity(rawValue: motionIntensityRaw) ?? .normal
     }
     @State private var routePlaybackCoordinate: CLLocationCoordinate2D?
     @State private var simulatedCoordinate: CLLocationCoordinate2D?
@@ -935,7 +837,7 @@ struct LocationSimulationView: View {
             value: routePlan.distance / 1000,
             unit: UnitLength.kilometers
         ).formatted(.measurement(width: .abbreviated, usage: .road))
-        let etaSeconds = routePace.metersPerSecond.map { routePlan.distance / $0 } ?? routePlan.expectedTravelTime
+        let etaSeconds = routeMode.map { routePlan.distance / $0.averageSpeed } ?? routePlan.expectedTravelTime
         let durationText = Self.routeDurationFormatter.string(from: etaSeconds)
         if let durationText, !durationText.isEmpty {
             return "\(distanceText) • ETA \(durationText)"
@@ -1054,6 +956,16 @@ struct LocationSimulationView: View {
                 }
 
             VStack(spacing: 0) {
+                HStack {
+                    Spacer()
+                    resetToRealButton
+                }
+                .padding(.horizontal, 12)
+                .padding(.top, 8)
+                Spacer()
+            }
+
+            VStack(spacing: 0) {
                 if !searchCompleter.results.isEmpty {
                     searchResultsList
                 }
@@ -1072,9 +984,11 @@ struct LocationSimulationView: View {
                         pinControls
                     }
                 }
-                .padding(.bottom, 24)
-                .padding(.horizontal, 16)
-                .padding(.horizontal, 16)
+                .padding(16)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+                .shadow(color: .black.opacity(0.18), radius: 14, y: 4)
+                .padding(.bottom, 12)
+                .padding(.horizontal, 12)
             }
         }
         .safeAreaInset(edge: .top) {
@@ -1146,6 +1060,17 @@ struct LocationSimulationView: View {
                     .onSubmit {
                         applyCoordinatesFromSearchText()
                     }
+            }
+        }
+        .onChange(of: routePaceRaw) { _, _ in
+            // Routen aus der Suche passend zur neuen Fortbewegung neu berechnen (Importe bleiben unverändert)
+            if routeFromSearch && !isRouteRunning && !isBusy && routeStartSelection != nil && routeEndSelection != nil {
+                refreshRoute()
+            }
+        }
+        .sheet(isPresented: $showDaySheet) {
+            if let plan = dayPlan {
+                DayPlanSheet(plan: plan) { startDay(plan) }
             }
         }
         .alert(alertTitle, isPresented: $showAlert) {
@@ -1287,6 +1212,18 @@ struct LocationSimulationView: View {
 
             Task {
                 do {
+                    let loadedPlan: DayPlan? = try await Task.detached(priority: .userInitiated) {
+                        try DayPlanFile.load(url: url)
+                    }.value
+                    if let loadedPlan {
+                        await MainActor.run {
+                            isImportingCoordinates = false
+                            dayPlan = loadedPlan
+                            showDaySheet = true
+                        }
+                        return
+                    }
+
                     let coordinates = try await Task.detached(priority: .userInitiated) {
                         try CoordinateImportParser.parse(url: url)
                     }.value
@@ -1332,6 +1269,7 @@ struct LocationSimulationView: View {
         routeSpeedPrefetchTask?.cancel()
         routeSpeedPrefetchTask = nil
         routeRequestID = UUID()
+        routeFromSearch = false
         setRoutePlan(nil)
         routePlaybackSamples = []
         routePlaybackCoordinate = nil
@@ -1402,6 +1340,7 @@ struct LocationSimulationView: View {
 
                 Button("Simulate Location", action: simulate)
                     .buttonStyle(.borderedProminent)
+                    .frame(maxWidth: .infinity)
                     .disabled(!pairingExists || isBusy || isLoadingRoute)
 
                 Button {
@@ -1420,11 +1359,53 @@ struct LocationSimulationView: View {
         }
     }
 
+    // Fortbewegungsart und wie "wild" die Positionen wackeln
+    private var motionControls: some View {
+        VStack(spacing: 8) {
+            Picker("Fortbewegung", selection: $routePaceRaw) {
+                ForEach(MotionMode.selectable) { mode in
+                    Text(mode.title).tag(mode.rawValue)
+                }
+                Text("Straße").tag("road")
+            }
+            .pickerStyle(.segmented)
+            .disabled(isRouteRunning)
+
+            Picker("Bewegung", selection: $motionIntensityRaw) {
+                ForEach(MotionIntensity.allCases) { level in
+                    Text(level.title).tag(level.rawValue)
+                }
+            }
+            .pickerStyle(.segmented)
+            .disabled(isRouteRunning)
+        }
+    }
+
+    // Immer sichtbarer Knopf: stoppt alles (Route, Pin, Tagesplan) und stellt den echten Standort wieder her.
+    private var resetToRealButton: some View {
+        Button(action: clear) {
+            Label("Echter Standort", systemImage: "location.fill")
+                .font(.subheadline.weight(.semibold))
+                .padding(.horizontal, 6)
+        }
+        .buttonStyle(.borderedProminent)
+        .tint(.red)
+        .clipShape(Capsule())
+        .shadow(color: .black.opacity(0.25), radius: 8, y: 3)
+        .disabled(!pairingExists || isBusy)
+    }
+
     private var routeControls: some View {
         VStack(spacing: 10) {
             Text(routeStatusText)
                 .font(.footnote)
                 .foregroundStyle(.secondary)
+
+            if let dayStatus {
+                Text(dayStatus)
+                    .font(.footnote.weight(.semibold))
+                    .multilineTextAlignment(.center)
+            }
 
             if isLoadingRoute || isPrefetchingRouteSpeeds {
                 ProgressView()
@@ -1437,13 +1418,7 @@ struct LocationSimulationView: View {
 
             routeAttributionLink
 
-            Picker("Pace", selection: $routePaceRaw) {
-                ForEach(RoutePace.allCases) { pace in
-                    Text(pace.title).tag(pace.rawValue)
-                }
-            }
-            .pickerStyle(.segmented)
-            .disabled(isRouteRunning)
+            motionControls
 
             HStack(spacing: 12) {
                 Button("Stop", action: clear)
@@ -1453,6 +1428,7 @@ struct LocationSimulationView: View {
 
                 Button("Play Route", action: simulateRoute)
                     .buttonStyle(.borderedProminent)
+                    .frame(maxWidth: .infinity)
                     .disabled(
                         !pairingExists ||
                         isBusy ||
@@ -1545,6 +1521,7 @@ struct LocationSimulationView: View {
         routeSpeedPrefetchTask = nil
         cancelRoutePlayback(resetMarker: true)
         stopResendLoop()
+        dayStatus = nil
         LocationSimulationSession.shared.clearRoute()
         runLocationCommand(
             errorTitle: "Clear Failed",
@@ -1635,7 +1612,8 @@ struct LocationSimulationView: View {
         request.source = MKMapItem(placemark: MKPlacemark(coordinate: routeStart))
         request.destination = MKMapItem(placemark: MKPlacemark(coordinate: routeEnd))
         request.requestsAlternateRoutes = false
-        request.transportType = .automobile
+        request.transportType = (routeMode == nil || routeMode == .car) ? .automobile : .walking
+        routeFromSearch = true
 
         routeLoadTask = Task {
             do {
@@ -1708,19 +1686,191 @@ struct LocationSimulationView: View {
         }
     }
 
+    // MARK: Tagesplan
+
+    private func startDay(_ plan: DayPlan) {
+        guard pairingExists, !isBusy else { return }
+        guard let first = plan.schritte.first?.targetCoordinate else {
+            alertTitle = "Tag"
+            alertMessage = "Der erste Schritt hat keine Koordinaten."
+            showAlert = true
+            return
+        }
+        showDaySheet = false
+        stopResendLoop()
+        cancelRoutePlayback(resetMarker: false)
+
+        let steps = plan.schritte
+        let intensity = motionIntensity.factor
+        runLocationCommand(
+            errorTitle: "Tag starten fehlgeschlagen",
+            errorMessage: { code in "Der erste Ort konnte nicht gesetzt werden (Fehler \(code))." },
+            operation: { locationUpdateCode(for: first) }
+        ) {
+            beginBackgroundTask()
+            let routeID = LocationSimulationSession.shared.startRoute(at: first, coordinates: [first, first])
+            simulatedCoordinate = nil
+            routePlaybackCoordinate = first
+            dayStatus = "Tag startet …"
+            runDaySteps(steps, routeID: routeID, intensity: intensity)
+        }
+    }
+
+    private func runDaySteps(_ steps: [DayStep], routeID: UUID, intensity: Double) {
+        routePlaybackTask = Task {
+            var current = steps.first?.targetCoordinate
+
+            for (index, step) in steps.enumerated() {
+                guard !Task.isCancelled, LocationSimulationSession.shared.isCurrentRoute(routeID) else { return }
+                let label = "Schritt \(index + 1)/\(steps.count): \(step.displayName)"
+                let mode = step.mode
+
+                // 1. Auf die Uhrzeit warten (bleibt dabei leicht wandernd am Ort stehen)
+                if index > 0, let waitSeconds = step.secondsUntilStart(), waitSeconds > 1, let here = current {
+                    await MainActor.run { dayStatus = "\(label) – wartet bis \(step.zeit ?? "")" }
+                    let idle = RealisticMotion.idle(at: here, seconds: waitSeconds, intensity: intensity)
+                    guard await playMotion(idle, routeID: routeID) else { return }
+                }
+
+                // 2. Hinfahren oder -gehen
+                if index > 0, let here = current, let target = step.targetCoordinate {
+                    let separation = CLLocation(latitude: here.latitude, longitude: here.longitude)
+                        .distance(from: CLLocation(latitude: target.latitude, longitude: target.longitude))
+                    if separation > 25 {
+                        await MainActor.run { dayStatus = "\(label) – \(mode.title)" }
+                        let path = await travelPath(from: here, to: target, mode: mode)
+                        let motion = RealisticMotion.samples(route: path, mode: mode, intensity: intensity)
+                        guard await playMotion(motion, routeID: routeID) else { return }
+                    }
+                }
+
+                // 3. Bei Routen die Route selbst ablaufen
+                if step.isRoute {
+                    let path = step.routeCoordinates
+                    if path.count > 1 {
+                        await MainActor.run { dayStatus = "\(label) – \(mode.title)" }
+                        let motion = RealisticMotion.samples(route: path, mode: mode, intensity: intensity)
+                        guard await playMotion(motion, routeID: routeID) else { return }
+                    }
+                }
+
+                current = step.endCoordinate ?? current
+
+                // 4. Vor Ort bleiben
+                if let minutes = step.bleibenMin, minutes > 0, let here = current {
+                    await MainActor.run { dayStatus = "\(label) – bleibt \(Int(minutes)) min" }
+                    let idle = RealisticMotion.idle(at: here, seconds: minutes * 60, intensity: intensity)
+                    guard await playMotion(idle, routeID: routeID) else { return }
+                }
+            }
+
+            await MainActor.run {
+                guard LocationSimulationSession.shared.isCurrentRoute(routeID) else { return }
+                routePlaybackTask = nil
+                LocationSimulationSession.shared.clearRoute()
+                dayStatus = "Tag beendet. Der Ort bleibt gesetzt; mit „Echter Standort“ zurücksetzen."
+                if let current {
+                    routePlaybackCoordinate = current
+                    startResendLoop(with: current)
+                }
+            }
+        }
+    }
+
+    // Spielt Positionen mit festen Zeitpunkten ab. Gibt false zurück, wenn abgebrochen wurde oder Senden mehrfach fehlschlug.
+    private func playMotion(_ samples: [MotionSample], routeID: UUID) async -> Bool {
+        let clock = ContinuousClock()
+        let startTime = clock.now
+        var due = Duration.zero
+        var failures = 0
+
+        for sample in samples {
+            due += .seconds(sample.delay)
+            let deadline = startTime + due
+            if clock.now > deadline + .seconds(1.5) { continue }
+            try? await Task.sleep(until: deadline, clock: clock)
+            guard !Task.isCancelled, LocationSimulationSession.shared.isCurrentRoute(routeID) else { return false }
+
+            let code = await sendLocationUpdate(for: sample.coordinate)
+            guard LocationSimulationSession.shared.isCurrentRoute(routeID) else { return false }
+            if code == 0 {
+                failures = 0
+            } else {
+                failures += 1
+                if failures >= 10 {
+                    await MainActor.run {
+                        routePlaybackTask = nil
+                        LocationSimulationSession.shared.clearRoute()
+                        dayStatus = nil
+                        alertTitle = "Tag abgebrochen"
+                        alertMessage = "Das Senden der Position schlug mehrfach fehl (Fehler \(code)). Prüfe Verbindung und LocalDevVPN."
+                        showAlert = true
+                    }
+                    return false
+                }
+                continue
+            }
+            await MainActor.run {
+                routePlaybackCoordinate = sample.coordinate
+                LocationSimulationSession.shared.updateCoordinate(sample.coordinate)
+            }
+        }
+        return true
+    }
+
+    // Weg zwischen zwei Orten: zu Fuß/Rad per Fußweg-Routing, Auto per Straßen-Routing, Bahn als Luftlinie
+    private func travelPath(
+        from start: CLLocationCoordinate2D,
+        to end: CLLocationCoordinate2D,
+        mode: MotionMode
+    ) async -> [CLLocationCoordinate2D] {
+        if mode == .train { return [start, end] }
+
+        let request = MKDirections.Request()
+        request.source = MKMapItem(placemark: MKPlacemark(coordinate: start))
+        request.destination = MKMapItem(placemark: MKPlacemark(coordinate: end))
+        request.requestsAlternateRoutes = false
+        request.transportType = mode == .car ? .automobile : .walking
+
+        if let response = try? await MKDirections(request: request).calculate(),
+           let route = response.routes.first {
+            var coordinates = route.polyline.coordinateArray
+            if coordinates.count > 1 {
+                coordinates[0] = start
+                coordinates[coordinates.count - 1] = end
+                return coordinates
+            }
+        }
+        return [start, end]
+    }
+
     private func startRoutePlayback(routeID: UUID) {
         var playbackSamples = routePlaybackSamples
-        if let paceSpeed = routePace.metersPerSecond, let plan = routePlan {
-            let paced = buildPacedSamples(from: plan.displayCoordinates, baseSpeed: paceSpeed)
-            if !paced.isEmpty { playbackSamples = paced }
+        if let mode = routeMode, let plan = routePlan, let startCoordinate = plan.displayCoordinates.first {
+            let generated = RealisticMotion.samples(
+                route: plan.displayCoordinates,
+                mode: mode,
+                intensity: motionIntensity.factor
+            )
+            if !generated.isEmpty {
+                playbackSamples = [RoutePlaybackSample(coordinate: startCoordinate, delayFromPrevious: 0)]
+                    + generated.map { RoutePlaybackSample(coordinate: $0.coordinate, delayFromPrevious: $0.delay) }
+            }
         }
         let samplesToPlay = playbackSamples
 
         routePlaybackTask = Task {
             var lastSuccessfulCoordinate = samplesToPlay.first?.coordinate
+            let clock = ContinuousClock()
+            let startTime = clock.now
+            var due = Duration.zero
 
             for sample in samplesToPlay.dropFirst() {
-                try? await Task.sleep(for: .seconds(sample.delayFromPrevious))
+                due += .seconds(sample.delayFromPrevious)
+                let deadline = startTime + due
+                // Zu spät dran (z. B. nach Hänger): Punkt überspringen, nicht im Schwall nachholen
+                if clock.now > deadline + .seconds(1.5) { continue }
+                try? await Task.sleep(until: deadline, clock: clock)
                 guard !Task.isCancelled,
                       LocationSimulationSession.shared.isCurrentRoute(routeID) else {
                     return
@@ -2063,5 +2213,58 @@ struct BookmarksView: View {
                 }
             }
         }
+    }
+}
+
+private struct DayPlanSheet: View {
+    let plan: DayPlan
+    let onStart: () -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    ForEach(plan.schritte) { step in
+                        HStack(spacing: 12) {
+                            Text(step.zeit ?? "–")
+                                .font(.body.monospacedDigit())
+                                .frame(width: 54, alignment: .leading)
+                            Image(systemName: step.mode.icon)
+                                .frame(width: 24)
+                                .foregroundStyle(.secondary)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(step.displayName)
+                                Text(detailText(for: step))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                } header: {
+                    Text("\(plan.schritte.count) Schritte")
+                } footer: {
+                    Text("Der erste Ort wird sofort gesetzt. Bei jedem weiteren Schritt wartet die App bis zur Uhrzeit und geht, fährt oder bleibt dann. Die App muss dafür offen bleiben.")
+                }
+            }
+            .navigationTitle(plan.name ?? "Tag")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Abbrechen") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Tag starten") { onStart() }
+                }
+            }
+        }
+    }
+
+    private func detailText(for step: DayStep) -> String {
+        var parts = [step.mode.title, step.isRoute ? "Route" : "Ort"]
+        if let minutes = step.bleibenMin, minutes > 0 {
+            parts.append("bleibt \(Int(minutes)) min")
+        }
+        return parts.joined(separator: " · ")
     }
 }
