@@ -52,6 +52,114 @@ private struct RoutePlaybackSample {
     let delayFromPrevious: TimeInterval
 }
 
+// Realistisches Tempo fuer importierte Routen (Eve-Patch):
+// Walk = 1.4 m/s (5 km/h), Jog = 2.8 m/s, Bike = 5.0 m/s, Road = altes Verhalten (Strassen-Tempolimit).
+private enum RoutePace: String, CaseIterable, Identifiable {
+    case walk, jog, bike, road
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .walk: return "Walk"
+        case .jog: return "Jog"
+        case .bike: return "Bike"
+        case .road: return "Road"
+        }
+    }
+
+    var metersPerSecond: CLLocationSpeed? {
+        switch self {
+        case .walk: return 1.4
+        case .jog: return 2.8
+        case .bike: return 5.0
+        case .road: return nil
+        }
+    }
+}
+
+// Baut Messpunkte im 1-Sekunden-Takt wie ein echtes GPS: das Tempo schwankt leicht,
+// und die Position wackelt etwa einen Meter seitlich zur Route.
+private func buildPacedSamples(
+    from coordinates: [CLLocationCoordinate2D],
+    baseSpeed: CLLocationSpeed
+) -> [RoutePlaybackSample] {
+    guard let first = coordinates.first, coordinates.count > 1 else { return [] }
+
+    let tick: TimeInterval = 1.0
+    let metersPerDegree = 111_320.0
+    var samples = [RoutePlaybackSample(coordinate: first, delayFromPrevious: 0)]
+
+    var speed = baseSpeed
+    var lateral = 0.0
+    var segmentIndex = 0
+    var segmentLength = CLLocation(latitude: coordinates[0].latitude, longitude: coordinates[0].longitude)
+        .distance(from: CLLocation(latitude: coordinates[1].latitude, longitude: coordinates[1].longitude))
+    var offsetInSegment = 0.0
+    var finished = false
+
+    while !finished {
+        // Tempo schwankt langsam um den Zielwert (75 % bis 125 %)
+        speed += (baseSpeed - speed) * 0.2 + Double.random(in: -0.08...0.08) * baseSpeed
+        speed = min(max(speed, baseSpeed * 0.75), baseSpeed * 1.25)
+
+        var step = speed * tick
+        while step > 0 {
+            let left = segmentLength - offsetInSegment
+            if step < left {
+                offsetInSegment += step
+                step = 0
+            } else {
+                step -= left
+                segmentIndex += 1
+                if segmentIndex >= coordinates.count - 1 {
+                    finished = true
+                    break
+                }
+                segmentLength = CLLocation(
+                    latitude: coordinates[segmentIndex].latitude,
+                    longitude: coordinates[segmentIndex].longitude
+                ).distance(from: CLLocation(
+                    latitude: coordinates[segmentIndex + 1].latitude,
+                    longitude: coordinates[segmentIndex + 1].longitude
+                ))
+                offsetInSegment = 0
+            }
+        }
+
+        if finished {
+            if let last = coordinates.last {
+                samples.append(RoutePlaybackSample(coordinate: last, delayFromPrevious: tick))
+            }
+            break
+        }
+
+        let start = coordinates[segmentIndex]
+        let end = coordinates[segmentIndex + 1]
+        let fraction = segmentLength > 0 ? offsetInSegment / segmentLength : 0
+        var point = interpolateCoordinate(from: start, to: end, fraction: fraction)
+
+        // seitliches Wackeln, weich (zieht sich zu einem neuen Zufallswert hin)
+        lateral += (Double.random(in: -1.0...1.0) - lateral) * 0.35
+        let cosLat = max(cos(start.latitude * .pi / 180), 0.01)
+        let dy = (end.latitude - start.latitude) * metersPerDegree
+        let dx = (end.longitude - start.longitude) * metersPerDegree * cosLat
+        let length = (dx * dx + dy * dy).squareRoot()
+        if length > 0 {
+            let east = -dy / length
+            let north = dx / length
+            point = CLLocationCoordinate2D(
+                latitude: point.latitude + (lateral * north) / metersPerDegree,
+                longitude: point.longitude + (lateral * east) / (metersPerDegree * cosLat)
+            )
+        }
+
+        samples.append(RoutePlaybackSample(coordinate: point, delayFromPrevious: tick))
+    }
+
+    return samples
+}
+
 private struct OpenStreetMapWay {
     let geometry: [CLLocationCoordinate2D]
     let speedLimitMetersPerSecond: CLLocationSpeed
@@ -756,6 +864,11 @@ struct LocationSimulationView: View {
     @State private var routePlan: RouteSimulationPlan?
     @State private var routePolyline: MKPolyline?
     @State private var routePlaybackSamples: [RoutePlaybackSample] = []
+    @AppStorage("routePace") private var routePaceRaw: String = RoutePace.walk.rawValue
+
+    private var routePace: RoutePace {
+        RoutePace(rawValue: routePaceRaw) ?? .walk
+    }
     @State private var routePlaybackCoordinate: CLLocationCoordinate2D?
     @State private var simulatedCoordinate: CLLocationCoordinate2D?
     @State private var routeRequestID = UUID()
@@ -822,7 +935,8 @@ struct LocationSimulationView: View {
             value: routePlan.distance / 1000,
             unit: UnitLength.kilometers
         ).formatted(.measurement(width: .abbreviated, usage: .road))
-        let durationText = Self.routeDurationFormatter.string(from: routePlan.expectedTravelTime)
+        let etaSeconds = routePace.metersPerSecond.map { routePlan.distance / $0 } ?? routePlan.expectedTravelTime
+        let durationText = Self.routeDurationFormatter.string(from: etaSeconds)
         if let durationText, !durationText.isEmpty {
             return "\(distanceText) • ETA \(durationText)"
         }
@@ -1323,6 +1437,14 @@ struct LocationSimulationView: View {
 
             routeAttributionLink
 
+            Picker("Pace", selection: $routePaceRaw) {
+                ForEach(RoutePace.allCases) { pace in
+                    Text(pace.title).tag(pace.rawValue)
+                }
+            }
+            .pickerStyle(.segmented)
+            .disabled(isRouteRunning)
+
             HStack(spacing: 12) {
                 Button("Stop", action: clear)
                     .buttonStyle(.bordered)
@@ -1587,10 +1709,17 @@ struct LocationSimulationView: View {
     }
 
     private func startRoutePlayback(routeID: UUID) {
-        routePlaybackTask = Task {
-            var lastSuccessfulCoordinate = routePlaybackSamples.first?.coordinate
+        var playbackSamples = routePlaybackSamples
+        if let paceSpeed = routePace.metersPerSecond, let plan = routePlan {
+            let paced = buildPacedSamples(from: plan.displayCoordinates, baseSpeed: paceSpeed)
+            if !paced.isEmpty { playbackSamples = paced }
+        }
+        let samplesToPlay = playbackSamples
 
-            for sample in routePlaybackSamples.dropFirst() {
+        routePlaybackTask = Task {
+            var lastSuccessfulCoordinate = samplesToPlay.first?.coordinate
+
+            for sample in samplesToPlay.dropFirst() {
                 try? await Task.sleep(for: .seconds(sample.delayFromPrevious))
                 guard !Task.isCancelled,
                       LocationSimulationSession.shared.isCurrentRoute(routeID) else {
