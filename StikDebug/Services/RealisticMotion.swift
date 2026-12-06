@@ -149,6 +149,16 @@ enum MotionMode: String, CaseIterable, Identifiable {
         }
     }
 
+    // Wie weit die Position höchstens seitlich vom Weg abweichen darf (Meter bei normaler Stärke)
+    var maxCrossOffset: Double {
+        switch self {
+        case .walk, .jog: return 1.5
+        case .bike, .scooter: return 1.5
+        case .car: return 2.0
+        case .train: return 0.5
+        }
+    }
+
     // Streuung des langsamen Positionsrauschens in Metern
     var slowNoiseSigma: Double {
         switch self {
@@ -477,10 +487,24 @@ enum RealisticMotion {
             fastX.step(dt: dt, gauss: &gauss)
             fastY.step(dt: dt, gauss: &gauss)
             let fastScale = moving ? 1.0 : 0.4
-            let noisy = SIMD2<Double>(
-                position.x + slowX.value + fastX.value * fastScale,
-                position.y + slowY.value + fastY.value * fastScale
-            )
+            let noiseX = slowX.value + fastX.value * fastScale
+            let noiseY = slowY.value + fastY.value * fastScale
+
+            // Entlang des Wegs wirkt das Rauschen frei (sieht aus wie Temposchwankung).
+            // Quer zum Weg wird es klein gehalten, damit die Position auf dem Weg bleibt.
+            var offset = SIMD2<Double>(noiseX, noiseY)
+            let heading = points[segment + 1] - points[segment]
+            let headingLength = length(heading)
+            if headingLength > 0.001 {
+                let direction = heading / headingLength
+                let normal = SIMD2<Double>(-direction.y, direction.x)
+                let along = min(max(noiseX * direction.x + noiseY * direction.y, -6.0), 6.0)
+                let across = noiseX * normal.x + noiseY * normal.y
+                let limit = mode.maxCrossOffset * min(max(noiseScale, 0.6), 1.7)
+                let acrossLimited = min(max(across * 0.4, -limit), limit)
+                offset = direction * along + normal * acrossLimited
+            }
+            let noisy = position + offset
             output.append(MotionSample(coordinate: frame.toCoordinate(noisy), delay: dt))
             lastTime = time
         }
