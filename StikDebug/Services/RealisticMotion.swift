@@ -372,7 +372,8 @@ enum RealisticMotion {
         route: [CLLocationCoordinate2D],
         mode: MotionMode,
         intensity: Double,
-        limits: SpeedLimitProfile? = nil
+        limits: SpeedLimitProfile? = nil,
+        speedFactor: Double = 1.0
     ) -> [MotionSample] {
         guard route.count > 1, let origin = route.first, let lastCoordinate = route.last else { return [] }
 
@@ -408,6 +409,7 @@ enum RealisticMotion {
         // Persönlicher Faktor für diese Fahrt (manche gehen oder fahren schneller)
         var personal = min(max(1.0 + 0.09 * gauss.next(), 0.82), 1.18)
         if mode == .car { personal = min(max(personal, 0.9), 1.06) }
+        personal *= speedFactor
 
         // Wunschtempo mit langsamer Schwankung entlang der Strecke
         var variation = 0.0

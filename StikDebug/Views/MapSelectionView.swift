@@ -1768,6 +1768,13 @@ struct LocationSimulationView: View {
                     guard await playMotion(idle, routeID: routeID) else { return }
                 }
 
+                // 1b. Vor der Abfahrt warten (zum Beispiel auf die S-Bahn, zufällig zwischen Min und Max)
+                if index > 0, let waitSeconds = step.waitBeforeSeconds, let here = current {
+                    await MainActor.run { dayStatus = "\(label) – wartet etwa \(Int((waitSeconds / 60).rounded())) min vor der Abfahrt" }
+                    let idle = RealisticMotion.idle(at: here, seconds: waitSeconds, intensity: intensity)
+                    guard await playMotion(idle, routeID: routeID) else { return }
+                }
+
                 // 2. Hinfahren oder -gehen
                 if index > 0, let here = current, let target = step.targetCoordinate {
                     let separation = CLLocation(latitude: here.latitude, longitude: here.longitude)
@@ -1775,7 +1782,7 @@ struct LocationSimulationView: View {
                     if separation > 25 {
                         await MainActor.run { dayStatus = "\(label) – \(mode.title)" }
                         let path = await travelPath(from: here, to: target, mode: mode)
-                        let motion = RealisticMotion.samples(route: path, mode: mode, intensity: intensity)
+                        let motion = RealisticMotion.samples(route: path, mode: mode, intensity: intensity, speedFactor: step.speedFactor)
                         guard await playMotion(motion, routeID: routeID) else { return }
                     }
                 }
@@ -1785,7 +1792,7 @@ struct LocationSimulationView: View {
                     let path = step.routeCoordinates
                     if path.count > 1 {
                         await MainActor.run { dayStatus = "\(label) – \(mode.title)" }
-                        let motion = RealisticMotion.samples(route: path, mode: mode, intensity: intensity)
+                        let motion = RealisticMotion.samples(route: path, mode: mode, intensity: intensity, speedFactor: step.speedFactor)
                         guard await playMotion(motion, routeID: routeID) else { return }
                     }
                 }
@@ -1793,7 +1800,7 @@ struct LocationSimulationView: View {
                 current = step.endCoordinate ?? current
 
                 // 4. Vor Ort bleiben
-                if let minutes = step.bleibenMin, minutes > 0, let here = current {
+                if let minutes = step.stayMinutes, let here = current {
                     await MainActor.run { dayStatus = "\(label) – bleibt \(Int(minutes)) min" }
                     let idle = RealisticMotion.idle(at: here, seconds: minutes * 60, intensity: intensity)
                     guard await playMotion(idle, routeID: routeID) else { return }
@@ -2299,8 +2306,14 @@ private struct DayPlanSheet: View {
 
     private func detailText(for step: DayStep) -> String {
         var parts = [step.mode.title, step.isRoute ? "Route" : "Ort"]
+        if let low = step.wartenVorMin, low > 0 || (step.wartenVorMax ?? 0) > 0 {
+            parts.append("wartet vorher \(Int(low))–\(Int(max(step.wartenVorMax ?? low, low))) min")
+        }
         if let minutes = step.bleibenMin, minutes > 0 {
-            parts.append("bleibt \(Int(minutes)) min")
+            parts.append("bleibt \(Int(minutes))–\(Int(max(step.bleibenMax ?? minutes, minutes))) min")
+        }
+        if let tempo = step.tempo, abs(tempo - 1.0) > 0.01 {
+            parts.append(tempo < 1 ? "langsamer" : "schneller")
         }
         return parts.joined(separator: " · ")
     }

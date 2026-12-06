@@ -28,10 +28,38 @@ struct DayStep: Codable, Identifiable {
     var punkte: [[Double]]?
     var modus: String?
     var bleibenMin: Double?
+    var bleibenMax: Double?
+    var wartenVorMin: Double?
+    var wartenVorMax: Double?
+    var tempo: Double?
 
     enum CodingKeys: String, CodingKey {
-        case zeit, art, name, lat, lon, punkte, modus
+        case zeit, art, name, lat, lon, punkte, modus, tempo
         case bleibenMin = "bleiben_min"
+        case bleibenMax = "bleiben_max"
+        case wartenVorMin = "warten_vor_min"
+        case wartenVorMax = "warten_vor_max"
+    }
+
+    // Zufällige Wartezeit vor der Abfahrt in Sekunden (zum Beispiel auf die S-Bahn)
+    var waitBeforeSeconds: Double? {
+        let low = wartenVorMin ?? 0
+        let high = max(wartenVorMax ?? low, low)
+        guard high > 0 else { return nil }
+        return Double.random(in: low...high) * 60
+    }
+
+    // Zufällige Dauer des Bleibens in Minuten
+    var stayMinutes: Double? {
+        let low = bleibenMin ?? 0
+        let high = max(bleibenMax ?? low, low)
+        guard high > 0 else { return nil }
+        return Double.random(in: low...high)
+    }
+
+    // Tempofaktor (0,8 = langsamer, 1,2 = schneller)
+    var speedFactor: Double {
+        min(max(tempo ?? 1.0, 0.4), 2.0)
     }
 
     var isRoute: Bool {
