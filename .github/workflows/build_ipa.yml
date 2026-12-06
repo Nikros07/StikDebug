@@ -69,3 +69,10 @@ jobs:
           path: ${{ steps.artifact.outputs.file_name }}
           archive: false
           retention-days: 90
+
+      - name: 7. Publish IPA as release (tags only)
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" StikDebug.ipa --title "$GITHUB_REF_NAME" --notes "IPA mit Tempo-Auswahl (Eve)" --repo "$GITHUB_REPOSITORY"
