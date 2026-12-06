@@ -768,6 +768,32 @@ struct LocationSimulationView: View {
         MotionMode(rawValue: routePaceRaw)
     }
 
+    // Nur Auto und Straße brauchen die Tempolimits aus dem Internet; Gehen, Joggen und Rad starten sofort.
+    private var needsRoadSpeeds: Bool {
+        routeMode == nil || routeMode == .car
+    }
+
+    private var motionHint: String {
+        routeMode?.hint ?? "Straße: genau das Tempolimit, gleichmäßig, ohne Anfahren, Stopps oder Wackeln im Tempo."
+    }
+
+    private func speedProfile(from samples: [RoutePlaybackSample]) -> SpeedLimitProfile? {
+        guard samples.count > 1 else { return nil }
+        var ends: [Double] = []
+        var speeds: [Double] = []
+        var total = 0.0
+        for (previous, sample) in zip(samples, samples.dropFirst()) {
+            guard sample.delayFromPrevious > 0 else { continue }
+            let distance = CLLocation(latitude: previous.coordinate.latitude, longitude: previous.coordinate.longitude)
+                .distance(from: CLLocation(latitude: sample.coordinate.latitude, longitude: sample.coordinate.longitude))
+            guard distance > 0 else { continue }
+            total += distance
+            ends.append(total)
+            speeds.append(distance / sample.delayFromPrevious)
+        }
+        return ends.isEmpty ? nil : SpeedLimitProfile(ends: ends, speeds: speeds)
+    }
+
     private var motionIntensity: MotionIntensity {
         MotionIntensity(rawValue: motionIntensityRaw) ?? .normal
     }
@@ -837,7 +863,12 @@ struct LocationSimulationView: View {
             value: routePlan.distance / 1000,
             unit: UnitLength.kilometers
         ).formatted(.measurement(width: .abbreviated, usage: .road))
-        let etaSeconds = routeMode.map { routePlan.distance / $0.averageSpeed } ?? routePlan.expectedTravelTime
+        let etaSeconds: Double
+        if routeMode == .car {
+            etaSeconds = routePlan.expectedTravelTime * 1.15
+        } else {
+            etaSeconds = routeMode.map { routePlan.distance / $0.averageSpeed } ?? routePlan.expectedTravelTime
+        }
         let durationText = Self.routeDurationFormatter.string(from: etaSeconds)
         if let durationText, !durationText.isEmpty {
             return "\(distanceText) • ETA \(durationText)"
@@ -1371,6 +1402,12 @@ struct LocationSimulationView: View {
             .pickerStyle(.segmented)
             .disabled(isRouteRunning)
 
+            Text(motionHint)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+
             Picker("Bewegung", selection: $motionIntensityRaw) {
                 ForEach(MotionIntensity.allCases) { level in
                     Text(level.title).tag(level.rawValue)
@@ -1433,9 +1470,8 @@ struct LocationSimulationView: View {
                         !pairingExists ||
                         isBusy ||
                         isLoadingRoute ||
-                        isPrefetchingRouteSpeeds ||
                         routePlan == nil ||
-                        routePlaybackSamples.isEmpty
+                        (needsRoadSpeeds && (isPrefetchingRouteSpeeds || routePlaybackSamples.isEmpty))
                     )
 
                 Button("Reset", action: resetRouteSelection)
@@ -1464,7 +1500,7 @@ struct LocationSimulationView: View {
     private func simulateRoute() {
         guard pairingExists,
               let routePlan,
-              let firstCoordinate = routePlaybackSamples.first?.coordinate,
+              let firstCoordinate = routePlaybackSamples.first?.coordinate ?? routePlan.displayCoordinates.first,
               !isBusy else {
             return
         }
@@ -1850,7 +1886,8 @@ struct LocationSimulationView: View {
             let generated = RealisticMotion.samples(
                 route: plan.displayCoordinates,
                 mode: mode,
-                intensity: motionIntensity.factor
+                intensity: motionIntensity.factor,
+                limits: mode == .car ? speedProfile(from: routePlaybackSamples) : nil
             )
             if !generated.isEmpty {
                 playbackSamples = [RoutePlaybackSample(coordinate: startCoordinate, delayFromPrevious: 0)]

@@ -42,6 +42,18 @@ enum MotionMode: String, CaseIterable, Identifiable {
         }
     }
 
+    // Kurze Erklärung für die Oberfläche
+    var hint: String {
+        switch self {
+        case .walk: return "Gehen: 5 km/h auf Fußwegen, bleibt manchmal an Kreuzungen stehen."
+        case .jog: return "Joggen: etwa 10 km/h auf Fußwegen, bleibt selten stehen."
+        case .bike: return "Rad: etwa 16 km/h (Fußweg-Routing), hält öfter an Ampeln."
+        case .scooter: return "E-Scooter: etwa 20 km/h, hält an Ampeln."
+        case .car: return "Auto: Tempolimit der Straße, mit Anfahren, Bremsen vor Kurven und Ampelstopps in der Stadt."
+        case .train: return "Bahn: gleichmäßig schnell, ohne Ampeln."
+        }
+    }
+
     // Wunschgeschwindigkeit in m/s
     var baseSpeed: Double {
         switch self {
@@ -179,6 +191,27 @@ enum MotionMode: String, CaseIterable, Identifiable {
         case "train", "bahn", "s-bahn", "sbahn", "ubahn", "u-bahn": return .train
         default: return .walk
         }
+    }
+}
+
+// Tempolimits entlang der Route (aus Straßendaten): kumulierte Strecke in Metern und erlaubtes Tempo in m/s.
+struct SpeedLimitProfile {
+    let ends: [Double]
+    let speeds: [Double]
+
+    func speed(at distance: Double) -> Double {
+        guard !ends.isEmpty else { return 13.9 }
+        var low = 0
+        var high = ends.count - 1
+        while low < high {
+            let mid = (low + high) / 2
+            if ends[mid] >= distance {
+                high = mid
+            } else {
+                low = mid + 1
+            }
+        }
+        return speeds[low]
     }
 }
 
@@ -338,7 +371,8 @@ enum RealisticMotion {
     static func samples(
         route: [CLLocationCoordinate2D],
         mode: MotionMode,
-        intensity: Double
+        intensity: Double,
+        limits: SpeedLimitProfile? = nil
     ) -> [MotionSample] {
         guard route.count > 1, let origin = route.first, let lastCoordinate = route.last else { return [] }
 
@@ -372,7 +406,8 @@ enum RealisticMotion {
         }
 
         // Persönlicher Faktor für diese Fahrt (manche gehen oder fahren schneller)
-        let personal = min(max(1.0 + 0.09 * gauss.next(), 0.82), 1.18)
+        var personal = min(max(1.0 + 0.09 * gauss.next(), 0.82), 1.18)
+        if mode == .car { personal = min(max(personal, 0.9), 1.06) }
 
         // Wunschtempo mit langsamer Schwankung entlang der Strecke
         var variation = 0.0
@@ -381,7 +416,11 @@ enum RealisticMotion {
         for i in 0..<n {
             variation = rho * variation + (1 - rho * rho).squareRoot() * mode.speedVariation * gauss.next()
             let factor = min(max(1.0 + variation, 0.7), 1.3)
-            target[i] = mode.baseSpeed * personal * factor
+            var base = mode.baseSpeed
+            if mode == .car, let limits {
+                base = limits.speed(at: Double(i) * ds)
+            }
+            target[i] = base * personal * factor
         }
 
         // Kurvenlimit
@@ -396,9 +435,14 @@ enum RealisticMotion {
         if mode.stopChance > 0 {
             var s = Double.random(in: mode.crossingSpacing)
             let end = Double(n - 1) * ds - 40
+            // Auf schnellen Straßen (über 50 km/h) gibt es keine Ampeln
+            func isFast(_ distance: Double) -> Bool {
+                guard mode == .car, let limits else { return false }
+                return limits.speed(at: distance) > 14.5
+            }
             while s < end {
                 let index = min(max(Int(s / ds), 1), n - 2)
-                if Double.random(in: 0..<1) < mode.stopChance {
+                if !isFast(s) && Double.random(in: 0..<1) < mode.stopChance {
                     dwell[index] = Double.random(in: mode.waitRange)
                 }
                 s += Double.random(in: mode.crossingSpacing)
@@ -408,7 +452,7 @@ enum RealisticMotion {
                 var i = k
                 while i < n - k - 1 {
                     if curvature[i] > 0.07 {
-                        if dwell[i] == 0 && Double.random(in: 0..<1) < mode.stopChance * 0.5 {
+                        if dwell[i] == 0 && !isFast(Double(i) * ds) && Double.random(in: 0..<1) < mode.stopChance * 0.5 {
                             dwell[i] = Double.random(in: 2...20)
                         }
                         i += 8
