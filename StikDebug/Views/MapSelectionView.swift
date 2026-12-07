@@ -762,6 +762,7 @@ struct LocationSimulationView: View {
     @State private var dayPlan: DayPlan?
     @State private var showDaySheet = false
     @State private var dayStatus: String?
+    @State private var isPaused = false
 
     // nil = "Straße" (altes Verhalten: Tempo nach Tempolimit der Straße)
     private var routeMode: MotionMode? {
@@ -771,6 +772,19 @@ struct LocationSimulationView: View {
     // Nur Auto und Straße brauchen die Tempolimits aus dem Internet; Gehen, Joggen und Rad starten sofort.
     private var needsRoadSpeeds: Bool {
         routeMode == nil || routeMode == .car
+    }
+
+    // "Noch 5 Tage gültig": wann die Installation neu signiert werden muss
+    private var signingExpiryText: String? {
+        guard let date = SigningInfo.expirationDate else { return nil }
+        let seconds = date.timeIntervalSinceNow
+        if seconds <= 0 { return "Signatur abgelaufen" }
+        let days = Int(seconds / 86400)
+        if days >= 1 {
+            let unit = days == 1 ? "Tag" : "Tage"
+            return "Noch \(days) \(unit) gültig"
+        }
+        return "Noch \(max(Int(seconds / 3600), 1)) Std. gültig"
     }
 
     private var motionHint: String {
@@ -988,6 +1002,13 @@ struct LocationSimulationView: View {
 
             VStack(spacing: 0) {
                 HStack {
+                    if let expiry = signingExpiryText {
+                        Text(expiry)
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(.regularMaterial, in: Capsule())
+                    }
                     Spacer()
                     resetToRealButton
                 }
@@ -1448,6 +1469,12 @@ struct LocationSimulationView: View {
                     .multilineTextAlignment(.center)
             }
 
+            if isPaused {
+                Text("⏸ Pausiert")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.orange)
+            }
+
             if isLoadingRoute || isPrefetchingRouteSpeeds {
                 ProgressView()
                     .controlSize(.small)
@@ -1466,6 +1493,14 @@ struct LocationSimulationView: View {
                     .buttonStyle(.bordered)
                     .tint(.red)
                     .disabled(!pairingExists || isBusy || !hasActiveSimulation)
+
+                if isRouteRunning {
+                    Button(isPaused ? "Weiter" : "Pause") {
+                        isPaused.toggle()
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(isPaused ? .green : .orange)
+                }
 
                 Button("Play Route", action: simulateRoute)
                     .buttonStyle(.borderedProminent)
@@ -1562,6 +1597,7 @@ struct LocationSimulationView: View {
         cancelRoutePlayback(resetMarker: true)
         stopResendLoop()
         dayStatus = nil
+        isPaused = false
         LocationSimulationSession.shared.clearRoute()
         runLocationCommand(
             errorTitle: "Clear Failed",
@@ -1745,6 +1781,7 @@ struct LocationSimulationView: View {
             return
         }
         showDaySheet = false
+        isPaused = false
         stopResendLoop()
         cancelRoutePlayback(resetMarker: false)
 
@@ -1835,11 +1872,18 @@ struct LocationSimulationView: View {
     // Spielt Positionen mit festen Zeitpunkten ab. Gibt false zurück, wenn abgebrochen wurde oder Senden mehrfach fehlschlug.
     private func playMotion(_ samples: [MotionSample], routeID: UUID) async -> Bool {
         let clock = ContinuousClock()
-        let startTime = clock.now
+        var startTime = clock.now
         var due = Duration.zero
         var failures = 0
 
         for sample in samples {
+            if isPaused {
+                let pausedAt = clock.now
+                while isPaused && !Task.isCancelled {
+                    try? await Task.sleep(for: .milliseconds(300))
+                }
+                startTime = startTime + (clock.now - pausedAt)
+            }
             due += .seconds(sample.delay)
             let deadline = startTime + due
             if clock.now > deadline + .seconds(1.5) { continue }
@@ -1900,6 +1944,7 @@ struct LocationSimulationView: View {
     }
 
     private func startRoutePlayback(routeID: UUID) {
+        isPaused = false
         var playbackSamples = routePlaybackSamples
         if let mode = routeMode, let plan = routePlan, let startCoordinate = plan.displayCoordinates.first {
             let generated = RealisticMotion.samples(
@@ -1918,10 +1963,17 @@ struct LocationSimulationView: View {
         routePlaybackTask = Task {
             var lastSuccessfulCoordinate = samplesToPlay.first?.coordinate
             let clock = ContinuousClock()
-            let startTime = clock.now
+            var startTime = clock.now
             var due = Duration.zero
 
             for sample in samplesToPlay.dropFirst() {
+                if isPaused {
+                    let pausedAt = clock.now
+                    while isPaused && !Task.isCancelled {
+                        try? await Task.sleep(for: .milliseconds(300))
+                    }
+                    startTime = startTime + (clock.now - pausedAt)
+                }
                 due += .seconds(sample.delayFromPrevious)
                 let deadline = startTime + due
                 // Zu spät dran (z. B. nach Hänger): Punkt überspringen, nicht im Schwall nachholen
