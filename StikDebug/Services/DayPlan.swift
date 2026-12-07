@@ -190,3 +190,30 @@ enum DayPlanLink {
         return plan
     }
 }
+
+// Merkt sich den laufenden Tag, damit er nach einem Abbruch (zum Beispiel wenn iOS die App beendet) fortgesetzt werden kann.
+struct SavedDayRun: Codable {
+    var plan: DayPlan
+    var nextIndex: Int
+    var savedAt: Date
+}
+
+enum DayRunStore {
+    private static let key = "savedDayRun"
+
+    static func save(plan: DayPlan, nextIndex: Int) {
+        let run = SavedDayRun(plan: plan, nextIndex: nextIndex, savedAt: Date())
+        if let data = try? JSONEncoder().encode(run) {
+            UserDefaults.standard.set(data, forKey: key)
+        }
+    }
+
+    static func load() -> SavedDayRun? {
+        guard let data = UserDefaults.standard.data(forKey: key) else { return nil }
+        return try? JSONDecoder().decode(SavedDayRun.self, from: data)
+    }
+
+    static func clear() {
+        UserDefaults.standard.removeObject(forKey: key)
+    }
+}

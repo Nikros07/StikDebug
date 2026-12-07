@@ -1167,6 +1167,7 @@ struct LocationSimulationView: View {
         }
         .onAppear {
             takePendingDayPlan()
+            offerInterruptedDay()
             loadBookmarks()
             if let routeCoordinates = simulationSession.routeCoordinates {
                 coordinate = nil
@@ -1582,6 +1583,7 @@ struct LocationSimulationView: View {
         cancelRoutePlayback(resetMarker: true)
         stopResendLoop()
         dayStatus = nil
+        DayRunStore.clear()
         LocationSimulationSession.shared.clearRoute()
         runLocationCommand(
             errorTitle: "Clear Failed",
@@ -1748,6 +1750,25 @@ struct LocationSimulationView: View {
 
     // MARK: Tagesplan
 
+    // Wurde die App mitten im Tag beendet, bietet sie an, ab dem unterbrochenen Schritt fortzusetzen (ein Tipp auf "Tag starten")
+    private func offerInterruptedDay() {
+        guard dayPlan == nil, !isRouteRunning, let run = DayRunStore.load() else { return }
+        if Date().timeIntervalSince(run.savedAt) > 24 * 3600 {
+            DayRunStore.clear()
+            return
+        }
+        let remaining = Array(run.plan.schritte.dropFirst(run.nextIndex))
+        guard !remaining.isEmpty else {
+            DayRunStore.clear()
+            return
+        }
+        var resumed = run.plan
+        resumed.schritte = remaining
+        resumed.name = (run.plan.name ?? "Tag") + " (fortsetzen ab Schritt \(run.nextIndex + 1))"
+        dayPlan = resumed
+        showDaySheet = true
+    }
+
     // Tag, der per Link (stikdebug://tag?d=…) angekommen ist, zur Bestätigung anzeigen
     private func takePendingDayPlan() {
         guard let plan = DayPlanInbox.shared.pending else { return }
@@ -1780,11 +1801,11 @@ struct LocationSimulationView: View {
             simulatedCoordinate = nil
             routePlaybackCoordinate = first
             dayStatus = "Tag startet …"
-            runDaySteps(steps, routeID: routeID, intensity: intensity, timeScale: timeScale)
+            runDaySteps(steps, plan: plan, routeID: routeID, intensity: intensity, timeScale: timeScale)
         }
     }
 
-    private func runDaySteps(_ steps: [DayStep], routeID: UUID, intensity: Double, timeScale: Double) {
+    private func runDaySteps(_ steps: [DayStep], plan: DayPlan, routeID: UUID, intensity: Double, timeScale: Double) {
         let offsets = DayStep.dayOffsets(for: steps)
         routePlaybackTask = Task {
             var current = steps.first?.targetCoordinate
@@ -1793,9 +1814,10 @@ struct LocationSimulationView: View {
                 guard !Task.isCancelled, LocationSimulationSession.shared.isCurrentRoute(routeID) else { return }
                 let label = "Schritt \(index + 1)/\(steps.count): \(step.displayName)"
                 let mode = step.mode
+                DayRunStore.save(plan: plan, nextIndex: index)
 
                 // 1. Auf die Uhrzeit warten (bleibt dabei leicht wandernd am Ort stehen)
-                if index > 0, let waitSeconds = step.secondsUntilStart(dayOffset: offsets[index]), waitSeconds > 1, let here = current {
+                if let waitSeconds = step.secondsUntilStart(dayOffset: offsets[index]), waitSeconds > 1, let here = current {
                     await MainActor.run { dayStatus = "\(label) – wartet bis \(step.zeit ?? "")" }
                     let idle = RealisticMotion.idle(at: here, seconds: waitSeconds, intensity: intensity)
                     guard await playMotion(idle, routeID: routeID, timeScale: timeScale) else { return }
@@ -1843,6 +1865,7 @@ struct LocationSimulationView: View {
             await MainActor.run {
                 guard LocationSimulationSession.shared.isCurrentRoute(routeID) else { return }
                 routePlaybackTask = nil
+                DayRunStore.clear()
                 LocationSimulationSession.shared.clearRoute()
                 dayStatus = "Tag beendet. Der Ort bleibt gesetzt; mit „Echter Standort“ zurücksetzen."
                 if let current {
@@ -2322,7 +2345,7 @@ private struct DayPlanSheet: View {
                 } header: {
                     Text("\(plan.schritte.count) Schritte")
                 } footer: {
-                    Text("Der erste Ort wird sofort gesetzt. Bei jedem weiteren Schritt wartet die App bis zur Uhrzeit und geht, fährt oder bleibt dann. Die App muss dafür offen bleiben.")
+                    Text("Der erste Ort wird sofort gesetzt. Liegt seine Uhrzeit in der Zukunft, wartet die App dort bis dahin. Danach läuft alles von allein: warten bis zur Uhrzeit, gehen, fahren, bleiben. Wird die App von iOS beendet, bietet sie dir beim nächsten Öffnen an, den Tag fortzusetzen. Die App sollte offen bleiben.")
                 }
             }
             .safeAreaInset(edge: .bottom) {
