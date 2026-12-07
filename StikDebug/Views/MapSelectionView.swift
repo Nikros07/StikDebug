@@ -760,6 +760,7 @@ struct LocationSimulationView: View {
     @AppStorage("fuelStop") private var fuelStopEnabled: Bool = true
     @State private var panel: ControlPanel = .place
     @State private var waitingForAirplane = false
+    @StateObject private var locationProbe = LocationProbe()
 
     private enum ControlPanel: Hashable {
         case place, route, day
@@ -1677,6 +1678,20 @@ struct LocationSimulationView: View {
             ProgressView()
                 .controlSize(.regular)
 
+            Text(locationProbe.summary)
+                .font(.footnote.monospaced())
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if routeMode?.isDriving == true {
+                Text("Für das Auto-Symbol in Snap Map: Snapchat öffnen und einige Minuten gleichmäßig fahren. Snap aktualisiert das Symbol oft erst beim Öffnen der App.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
             Button(action: clear) {
                 Label("Stop", systemImage: "stop.fill")
                     .frame(maxWidth: .infinity)
@@ -1686,6 +1701,8 @@ struct LocationSimulationView: View {
             .tint(.red)
             .disabled(!pairingExists || isBusy)
         }
+        .onAppear { locationProbe.start() }
+        .onDisappear { locationProbe.stop() }
     }
 
     // Immer sichtbarer Knopf: stoppt alles (Route, Pin, Tagesplan) und stellt den echten Standort wieder her.
@@ -2106,8 +2123,16 @@ struct LocationSimulationView: View {
                     if separation > 25 {
                         await MainActor.run { dayStatus = "\(label) – \(mode.title)" }
                         let path = await travelPath(from: here, to: target, mode: mode)
-                        let motion = RealisticMotion.samples(route: path, mode: mode, intensity: intensity, speedFactor: step.speedFactor)
-                        guard await playMotion(motion, routeID: routeID, timeScale: timeScale) else { return }
+                        if mode == .race, fuelStopEnabled,
+                           let stages = await fuelStages(path: path, mode: mode, intensity: intensity, speedFactor: step.speedFactor) {
+                            for (status, samples) in stages {
+                                await MainActor.run { dayStatus = "\(label) – \(status ?? mode.title)" }
+                                guard await playMotion(samples, routeID: routeID, timeScale: timeScale) else { return }
+                            }
+                        } else {
+                            let motion = RealisticMotion.samples(route: path, mode: mode, intensity: intensity, speedFactor: step.speedFactor)
+                            guard await playMotion(motion, routeID: routeID, timeScale: timeScale) else { return }
+                        }
                     }
                 }
 
@@ -2212,23 +2237,34 @@ struct LocationSimulationView: View {
         return [start, end]
     }
 
+    // Fahrt mit Tankstopp in drei Abschnitten (zur Tankstelle, Tanken, weiter). Gibt nil zurück, wenn keine Tankstelle passt.
+    private func fuelStages(
+        path: [CLLocationCoordinate2D],
+        mode: MotionMode,
+        intensity: Double,
+        speedFactor: Double = 1.0
+    ) async -> [(String?, [MotionSample])]? {
+        guard let stop = await FuelStop.find(along: path) else { return nil }
+        let toStation = await travelPath(from: path[stop.index], to: stop.station, mode: mode)
+        let back = await travelPath(from: stop.station, to: path[stop.rejoinIndex], mode: mode)
+        let first = Array(path[0...stop.index]) + toStation.dropFirst()
+        let second = back + Array(path[stop.rejoinIndex...]).dropFirst()
+        let stay = Double.random(in: 180...480)
+        let name = stop.name ?? "Tankstelle"
+        return [
+            ("Fährt zur Tankstelle: \(name)", RealisticMotion.samples(route: first, mode: mode, intensity: intensity, speedFactor: speedFactor)),
+            ("Tankstopp: \(name), etwa \(Int((stay / 60).rounded())) min", RealisticMotion.idle(at: stop.station, seconds: stay, intensity: intensity)),
+            ("Weiter auf der Route", RealisticMotion.samples(route: second, mode: mode, intensity: intensity, speedFactor: speedFactor))
+        ]
+    }
+
     // Rennen mit Tankstopp: bis zur Tankstelle fahren, dort stehen bleiben, dann zurück auf die Route.
     private func startFuelRoutePlayback(path: [CLLocationCoordinate2D], mode: MotionMode, routeID: UUID) {
         let intensity = motionIntensity.factor
         routePlaybackTask = Task {
             var stages: [(String?, [MotionSample])] = []
-            if let stop = await FuelStop.find(along: path) {
-                let toStation = await travelPath(from: path[stop.index], to: stop.station, mode: mode)
-                let back = await travelPath(from: stop.station, to: path[stop.rejoinIndex], mode: mode)
-                let first = Array(path[0...stop.index]) + toStation.dropFirst()
-                let second = back + Array(path[stop.rejoinIndex...]).dropFirst()
-                let stay = Double.random(in: 180...480)
-                let name = stop.name ?? "Tankstelle"
-                stages = [
-                    ("Fährt zur Tankstelle: \(name)", RealisticMotion.samples(route: first, mode: mode, intensity: intensity)),
-                    ("Tankstopp: \(name), etwa \(Int((stay / 60).rounded())) min", RealisticMotion.idle(at: stop.station, seconds: stay, intensity: intensity)),
-                    ("Weiter auf der Route", RealisticMotion.samples(route: second, mode: mode, intensity: intensity))
-                ]
+            if let fuel = await fuelStages(path: path, mode: mode, intensity: intensity) {
+                stages = fuel
             } else {
                 stages = [(nil, RealisticMotion.samples(route: path, mode: mode, intensity: intensity))]
             }
