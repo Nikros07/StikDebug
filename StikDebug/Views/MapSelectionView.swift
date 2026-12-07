@@ -1286,8 +1286,7 @@ struct LocationSimulationView: View {
 
     private func applyCoordinatesFromSearchText() {
         let lines = CoordinateText.lines(from: searchText)
-        let input = lines.isEmpty ? normalizedCoordinateSearch(searchText) : lines.joined(separator: "
-")
+        let input = lines.isEmpty ? normalizedCoordinateSearch(searchText) : lines.joined(separator: "\n")
         let importedCoordinates = CoordinateImportParser.parseInline(input)
         guard !importedCoordinates.isEmpty else { return }
 
@@ -1299,8 +1298,7 @@ struct LocationSimulationView: View {
     // Koordinaten aus dem Text der Zwischenablage übernehmen (eine Zeile = Ort, mehrere Zeilen = Route)
     private func pasteCoordinates(_ text: String) {
         let lines = CoordinateText.lines(from: text)
-        let input = lines.isEmpty ? normalizedCoordinateSearch(text) : lines.joined(separator: "
-")
+        let input = lines.isEmpty ? normalizedCoordinateSearch(text) : lines.joined(separator: "\n")
         let coordinates = CoordinateImportParser.parseInline(input)
         guard !coordinates.isEmpty else {
             alertTitle = "Keine Koordinaten gefunden"
