@@ -758,6 +758,11 @@ struct LocationSimulationView: View {
     @State private var routePlaybackSamples: [RoutePlaybackSample] = []
     @AppStorage("routePace") private var routePaceRaw: String = MotionMode.walk.rawValue
     @AppStorage("fuelStop") private var fuelStopEnabled: Bool = true
+    @State private var panel: ControlPanel = .place
+
+    private enum ControlPanel: Hashable {
+        case place, route, day
+    }
     @AppStorage("motionIntensity") private var motionIntensityRaw: String = MotionIntensity.normal.rawValue
     @State private var routeFromSearch = false
     @State private var dayPlan: DayPlan?
@@ -893,21 +898,21 @@ struct LocationSimulationView: View {
 
     private var routeStatusText: String {
         if simulationSession.routeCoordinates != nil {
-            return "Route simulation active."
+            return "Route läuft."
         }
         if isLoadingRoute {
-            return "Calculating route…"
+            return "Route wird berechnet …"
         }
         if isPrefetchingRouteSpeeds {
-            return "Prefetching road speeds…"
+            return "Tempolimits werden geladen …"
         }
         if routePlan != nil {
-            return "Route ready."
+            return "Route bereit."
         }
         if routeStartSelection != nil || routeEndSelection != nil {
-            return "Pick both route endpoints to build the drive."
+            return "Wähle Start und Ziel."
         }
-        return "Plan a route from the toolbar."
+        return "Plane eine Route im Reiter Route."
     }
 
     private var routeAttributionLink: some View {
@@ -1031,15 +1036,30 @@ struct LocationSimulationView: View {
                             .font(.footnote)
                     }
 
-                    if hasRouteContext {
-                        routeControls
+                    if isRouteRunning {
+                        runningPanel
                     } else {
-                        pinControls
+                        panelPicker
+                        switch panel {
+                        case .place:
+                            if hasRouteContext {
+                                Text("Eine Route ist geplant. Wechsle zum Reiter Route oder tippe auf die Karte für einen einzelnen Ort.")
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                                    .multilineTextAlignment(.center)
+                            } else {
+                                pinControls
+                            }
+                        case .route:
+                            routePanel
+                        case .day:
+                            dayPanel
+                        }
                     }
                 }
                 .padding(16)
-                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
-                .shadow(color: .black.opacity(0.18), radius: 14, y: 4)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 34, style: .continuous))
+                .shadow(color: .black.opacity(0.18), radius: 18, y: 6)
                 .padding(.bottom, 12)
                 .padding(.horizontal, 12)
             }
@@ -1087,20 +1107,6 @@ struct LocationSimulationView: View {
                     Image(systemName: "bookmark.fill")
                 }
 
-                Button {
-                    showRouteSearch = true
-                } label: {
-                    Image(systemName: "point.topleft.down.curvedto.point.bottomright.up")
-                }
-                .disabled(isBusy || isRouteRunning)
-
-                Button {
-                    showCoordinateImporter = true
-                } label: {
-                    Image(systemName: "square.and.arrow.down")
-                }
-                .disabled(isBusy || isRouteRunning || isImportingCoordinates)
-                .accessibilityLabel("Import Coordinates")
             }
             ToolbarItem(placement: .topBarTrailing) {
                 TextField("Ort oder Koordinaten …", text: $searchText)
@@ -1118,6 +1124,12 @@ struct LocationSimulationView: View {
                         applyCoordinatesFromSearchText()
                     }
             }
+        }
+        .onChange(of: hasRouteContext) { _, hasRoute in
+            if hasRoute { panel = .route }
+        }
+        .onChange(of: showDaySheet) { _, shown in
+            if shown { panel = .day }
         }
         .onChange(of: routePaceRaw) { _, _ in
             // Routen aus der Suche passend zur neuen Fortbewegung neu berechnen (Importe bleiben unverändert)
@@ -1434,7 +1446,7 @@ struct LocationSimulationView: View {
                     .tint(.red)
                     .disabled(!pairingExists || isBusy || !hasActiveSimulation)
 
-                Button("Simulate Location", action: simulate)
+                Button("Standort setzen", action: simulate)
                     .buttonStyle(.borderedProminent)
                     .frame(maxWidth: .infinity)
                     .disabled(!pairingExists || isBusy || isLoadingRoute)
@@ -1449,33 +1461,40 @@ struct LocationSimulationView: View {
                 .disabled(isRouteRunning)
             }
         } else {
-            Text("Tap map to drop pin")
+            Text("Tippe auf die Karte, suche oben oder füge Koordinaten ein")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
 
-            PasteButton(payloadType: String.self) { strings in
-                if let text = strings.first {
-                    pasteCoordinates(text)
-                }
-            }
-            .buttonBorderShape(.capsule)
-            .labelStyle(.titleAndIcon)
-            .tint(.blue)
-            .disabled(isRouteRunning || isBusy)
+            pasteCoordinatesButton
         }
     }
 
-    // Fortbewegungsart und wie "wild" die Positionen wackeln
+    // Fortbewegung als Symbolzeile, darunter Erklärung und Stärke
     private var motionControls: some View {
-        VStack(spacing: 8) {
-            Picker("Fortbewegung", selection: $routePaceRaw) {
+        VStack(spacing: 10) {
+            HStack(spacing: 6) {
                 ForEach(MotionMode.selectable) { mode in
-                    Text(mode.title).tag(mode.rawValue)
+                    let selected = routePaceRaw == mode.rawValue || (mode == .car && routePaceRaw == "road")
+                    Button {
+                        routePaceRaw = mode.rawValue
+                    } label: {
+                        VStack(spacing: 4) {
+                            Image(systemName: mode.icon)
+                                .font(.title3)
+                            Text(mode.title)
+                                .font(.caption2.weight(.medium))
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 9)
+                        .foregroundStyle(selected ? Color.white : Color.primary)
+                        .background(
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .fill(selected ? Color.accentColor : Color.secondary.opacity(0.15))
+                        )
+                    }
+                    .buttonStyle(.plain)
                 }
-                Text("Straße").tag("road")
             }
-            .pickerStyle(.segmented)
-            .disabled(isRouteRunning)
 
             Text(motionHint)
                 .font(.caption)
@@ -1483,19 +1502,157 @@ struct LocationSimulationView: View {
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
 
+            if routePaceRaw == "road" || routeMode == .car {
+                Toggle("Genau Tempolimit (Straße)", isOn: Binding(
+                    get: { routePaceRaw == "road" },
+                    set: { routePaceRaw = $0 ? "road" : MotionMode.car.rawValue }
+                ))
+                .font(.subheadline)
+            }
+
             if routeMode == .race {
                 Toggle("Tankstopp unterwegs (3–8 min)", isOn: $fuelStopEnabled)
                     .font(.subheadline)
-                    .disabled(isRouteRunning)
             }
 
-            Picker("Bewegung", selection: $motionIntensityRaw) {
+            Picker("Stärke", selection: $motionIntensityRaw) {
                 ForEach(MotionIntensity.allCases) { level in
                     Text(level.title).tag(level.rawValue)
                 }
             }
             .pickerStyle(.segmented)
-            .disabled(isRouteRunning)
+        }
+        .disabled(isRouteRunning)
+    }
+
+    private var panelPicker: some View {
+        Picker("Bereich", selection: $panel) {
+            Text("Ort").tag(ControlPanel.place)
+            Text("Route").tag(ControlPanel.route)
+            Text("Tag").tag(ControlPanel.day)
+        }
+        .pickerStyle(.segmented)
+    }
+
+    private var pasteCoordinatesButton: some View {
+        PasteButton(payloadType: String.self) { strings in
+            if let text = strings.first {
+                pasteCoordinates(text)
+            }
+        }
+        .buttonBorderShape(.capsule)
+        .labelStyle(.titleAndIcon)
+        .tint(.blue)
+        .disabled(isRouteRunning || isBusy)
+    }
+
+    // Reiter Route: ohne Route Planen/Einfügen anbieten, mit Route die Bedienung
+    @ViewBuilder
+    private var routePanel: some View {
+        if hasRouteContext {
+            routeControls
+        } else {
+            VStack(spacing: 10) {
+                Text("Start und Ziel suchen, Koordinaten einfügen oder eine Datei laden (GPX, KML, CSV).")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+
+                Button {
+                    showRouteSearch = true
+                } label: {
+                    Label("Route planen", systemImage: "point.topleft.down.curvedto.point.bottomright.up")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                .disabled(isBusy)
+
+                HStack(spacing: 10) {
+                    pasteCoordinatesButton
+                    Button {
+                        showCoordinateImporter = true
+                    } label: {
+                        Label("Datei laden", systemImage: "square.and.arrow.down")
+                    }
+                    .buttonStyle(.bordered)
+                    .clipShape(Capsule())
+                    .disabled(isBusy || isImportingCoordinates)
+                }
+            }
+        }
+    }
+
+    // Reiter Tag: Datei laden oder den geladenen Tag ansehen und starten
+    @ViewBuilder
+    private var dayPanel: some View {
+        if let plan = dayPlan {
+            VStack(spacing: 10) {
+                Text(plan.name ?? "Tag")
+                    .font(.headline)
+                Text("\(plan.schritte.count) Schritte")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+
+                Button {
+                    showDaySheet = true
+                } label: {
+                    Label("Tag ansehen und starten", systemImage: "play.fill")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                .disabled(isBusy)
+
+                Button("Anderen Tag laden") {
+                    showCoordinateImporter = true
+                }
+                .font(.subheadline)
+                .disabled(isBusy || isImportingCoordinates)
+            }
+        } else {
+            VStack(spacing: 10) {
+                Image(systemName: "calendar.badge.plus")
+                    .font(.system(size: 34))
+                    .foregroundStyle(Color.accentColor)
+                Text("Tag importieren")
+                    .font(.headline)
+                Text("Links von der Website „Orte“ öffnen die App von selbst. Du kannst auch eine Datei wählen.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                Button {
+                    showCoordinateImporter = true
+                } label: {
+                    Label("Datei wählen", systemImage: "doc")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                .disabled(isBusy || isImportingCoordinates)
+            }
+        }
+    }
+
+    // Während eine Route oder ein Tag läuft: eine ruhige Ansicht mit Status und Stop
+    private var runningPanel: some View {
+        VStack(spacing: 12) {
+            Text(dayStatus ?? "Route läuft")
+                .font(.headline)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+
+            ProgressView()
+                .controlSize(.regular)
+
+            Button(action: clear) {
+                Label("Stop", systemImage: "stop.fill")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+            .tint(.red)
+            .disabled(!pairingExists || isBusy)
         }
     }
 
@@ -1544,7 +1701,7 @@ struct LocationSimulationView: View {
                     .tint(.red)
                     .disabled(!pairingExists || isBusy || !hasActiveSimulation)
 
-                Button("Play Route", action: simulateRoute)
+                Button("Los", action: simulateRoute)
                     .buttonStyle(.borderedProminent)
                     .frame(maxWidth: .infinity)
                     .disabled(
@@ -1555,7 +1712,7 @@ struct LocationSimulationView: View {
                         (needsRoadSpeeds && (isPrefetchingRouteSpeeds || routePlaybackSamples.isEmpty))
                     )
 
-                Button("Reset", action: resetRouteSelection)
+                Button("Zurücksetzen", action: resetRouteSelection)
                     .buttonStyle(.bordered)
                     .disabled(isBusy || isRouteRunning)
             }
