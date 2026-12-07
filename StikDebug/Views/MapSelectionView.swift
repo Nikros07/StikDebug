@@ -1462,6 +1462,17 @@ struct LocationSimulationView: View {
                 .buttonStyle(.bordered)
                 .tint(.blue)
                 .disabled(isRouteRunning)
+
+                // Pin wieder von der Karte nehmen (ein gesetzter Standort bleibt, bis du Stop oder Echter Standort tippst)
+                Button {
+                    coordinate = nil
+                } label: {
+                    Image(systemName: "xmark")
+                }
+                .buttonStyle(.bordered)
+                .tint(.secondary)
+                .disabled(isRouteRunning || isBusy)
+                .accessibilityLabel("Pin entfernen")
             }
         } else {
             Text("Tippe auf die Karte, suche oben oder füge Koordinaten ein")
