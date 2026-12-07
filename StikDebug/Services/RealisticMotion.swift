@@ -577,7 +577,8 @@ enum RealisticMotion {
         var output: [MotionSample] = []
         var time = 0.0
         while time < seconds {
-            let dt = nextTick(&gauss)
+            // Beim Stehen reicht ein Update alle paar Sekunden (schont Akku und Verbindung)
+            let dt = nextTick(&gauss) * 2.5
             time += dt
             slowX.step(dt: dt, gauss: &gauss)
             slowY.step(dt: dt, gauss: &gauss)

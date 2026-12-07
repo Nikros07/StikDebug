@@ -762,6 +762,7 @@ struct LocationSimulationView: View {
     @State private var dayPlan: DayPlan?
     @State private var showDaySheet = false
     @State private var dayStatus: String?
+    @State private var interruptedOffered = false
 
     // nil = "Straße" (altes Verhalten: Tempo nach Tempolimit der Straße)
     private var routeMode: MotionMode? {
@@ -1768,7 +1769,7 @@ struct LocationSimulationView: View {
 
     // Wurde die App mitten im Tag beendet, bietet sie an, ab dem unterbrochenen Schritt fortzusetzen (ein Tipp auf "Tag starten")
     private func offerInterruptedDay() {
-        guard dayPlan == nil, !isRouteRunning, let run = DayRunStore.load() else { return }
+        guard !interruptedOffered, dayPlan == nil, !isRouteRunning, let run = DayRunStore.load() else { return }
         if Date().timeIntervalSince(run.savedAt) > 24 * 3600 {
             DayRunStore.clear()
             return
@@ -1778,6 +1779,7 @@ struct LocationSimulationView: View {
             DayRunStore.clear()
             return
         }
+        interruptedOffered = true
         var resumed = run.plan
         resumed.schritte = remaining
         resumed.name = (run.plan.name ?? "Tag") + " (fortsetzen ab Schritt \(run.nextIndex + 1))"
