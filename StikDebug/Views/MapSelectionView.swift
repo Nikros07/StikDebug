@@ -1121,7 +1121,7 @@ struct LocationSimulationView: View {
         }
         .sheet(isPresented: $showDaySheet) {
             if let plan = dayPlan {
-                DayPlanSheet(plan: plan) { startDay(plan) }
+                DayPlanSheet(plan: plan) { scale in startDay(plan, timeScale: scale) }
             }
         }
         .alert(alertTitle, isPresented: $showAlert) {
@@ -1756,7 +1756,7 @@ struct LocationSimulationView: View {
         showDaySheet = true
     }
 
-    private func startDay(_ plan: DayPlan) {
+    private func startDay(_ plan: DayPlan, timeScale: Double = 1.0) {
         guard pairingExists, !isBusy else { return }
         guard let first = plan.schritte.first?.targetCoordinate else {
             alertTitle = "Tag"
@@ -1780,11 +1780,12 @@ struct LocationSimulationView: View {
             simulatedCoordinate = nil
             routePlaybackCoordinate = first
             dayStatus = "Tag startet …"
-            runDaySteps(steps, routeID: routeID, intensity: intensity)
+            runDaySteps(steps, routeID: routeID, intensity: intensity, timeScale: timeScale)
         }
     }
 
-    private func runDaySteps(_ steps: [DayStep], routeID: UUID, intensity: Double) {
+    private func runDaySteps(_ steps: [DayStep], routeID: UUID, intensity: Double, timeScale: Double) {
+        let offsets = DayStep.dayOffsets(for: steps)
         routePlaybackTask = Task {
             var current = steps.first?.targetCoordinate
 
@@ -1794,17 +1795,17 @@ struct LocationSimulationView: View {
                 let mode = step.mode
 
                 // 1. Auf die Uhrzeit warten (bleibt dabei leicht wandernd am Ort stehen)
-                if index > 0, let waitSeconds = step.secondsUntilStart(), waitSeconds > 1, let here = current {
+                if index > 0, let waitSeconds = step.secondsUntilStart(dayOffset: offsets[index]), waitSeconds > 1, let here = current {
                     await MainActor.run { dayStatus = "\(label) – wartet bis \(step.zeit ?? "")" }
                     let idle = RealisticMotion.idle(at: here, seconds: waitSeconds, intensity: intensity)
-                    guard await playMotion(idle, routeID: routeID) else { return }
+                    guard await playMotion(idle, routeID: routeID, timeScale: timeScale) else { return }
                 }
 
                 // 1b. Vor der Abfahrt warten (zum Beispiel auf die S-Bahn, zufällig zwischen Min und Max)
                 if index > 0, let waitSeconds = step.waitBeforeSeconds, let here = current {
                     await MainActor.run { dayStatus = "\(label) – wartet etwa \(Int((waitSeconds / 60).rounded())) min vor der Abfahrt" }
                     let idle = RealisticMotion.idle(at: here, seconds: waitSeconds, intensity: intensity)
-                    guard await playMotion(idle, routeID: routeID) else { return }
+                    guard await playMotion(idle, routeID: routeID, timeScale: timeScale) else { return }
                 }
 
                 // 2. Hinfahren oder -gehen
@@ -1815,7 +1816,7 @@ struct LocationSimulationView: View {
                         await MainActor.run { dayStatus = "\(label) – \(mode.title)" }
                         let path = await travelPath(from: here, to: target, mode: mode)
                         let motion = RealisticMotion.samples(route: path, mode: mode, intensity: intensity, speedFactor: step.speedFactor)
-                        guard await playMotion(motion, routeID: routeID) else { return }
+                        guard await playMotion(motion, routeID: routeID, timeScale: timeScale) else { return }
                     }
                 }
 
@@ -1825,7 +1826,7 @@ struct LocationSimulationView: View {
                     if path.count > 1 {
                         await MainActor.run { dayStatus = "\(label) – \(mode.title)" }
                         let motion = RealisticMotion.samples(route: path, mode: mode, intensity: intensity, speedFactor: step.speedFactor)
-                        guard await playMotion(motion, routeID: routeID) else { return }
+                        guard await playMotion(motion, routeID: routeID, timeScale: timeScale) else { return }
                     }
                 }
 
@@ -1835,7 +1836,7 @@ struct LocationSimulationView: View {
                 if let minutes = step.stayMinutes, let here = current {
                     await MainActor.run { dayStatus = "\(label) – bleibt \(Int(minutes)) min" }
                     let idle = RealisticMotion.idle(at: here, seconds: minutes * 60, intensity: intensity)
-                    guard await playMotion(idle, routeID: routeID) else { return }
+                    guard await playMotion(idle, routeID: routeID, timeScale: timeScale) else { return }
                 }
             }
 
@@ -1853,14 +1854,14 @@ struct LocationSimulationView: View {
     }
 
     // Spielt Positionen mit festen Zeitpunkten ab. Gibt false zurück, wenn abgebrochen wurde oder Senden mehrfach fehlschlug.
-    private func playMotion(_ samples: [MotionSample], routeID: UUID) async -> Bool {
+    private func playMotion(_ samples: [MotionSample], routeID: UUID, timeScale: Double = 1.0) async -> Bool {
         let clock = ContinuousClock()
         let startTime = clock.now
         var due = Duration.zero
         var failures = 0
 
         for sample in samples {
-            due += .seconds(sample.delay)
+            due += .seconds(sample.delay / max(timeScale, 1.0))
             let deadline = startTime + due
             if clock.now > deadline + .seconds(1.5) { continue }
             try? await Task.sleep(until: deadline, clock: clock)
@@ -2294,7 +2295,8 @@ struct BookmarksView: View {
 
 private struct DayPlanSheet: View {
     let plan: DayPlan
-    let onStart: () -> Void
+    let onStart: (Double) -> Void
+    @State private var timeScale = 1.0
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -2323,6 +2325,22 @@ private struct DayPlanSheet: View {
                     Text("Der erste Ort wird sofort gesetzt. Bei jedem weiteren Schritt wartet die App bis zur Uhrzeit und geht, fährt oder bleibt dann. Die App muss dafür offen bleiben.")
                 }
             }
+            .safeAreaInset(edge: .bottom) {
+                VStack(spacing: 6) {
+                    Picker("Zeitraffer", selection: $timeScale) {
+                        Text("Echtzeit").tag(1.0)
+                        Text("×5").tag(5.0)
+                        Text("×20").tag(20.0)
+                    }
+                    .pickerStyle(.segmented)
+                    Text("Zeitraffer nur zum Testen: Der Tag läuft schneller ab, die Bewegung sieht dann schneller aus.")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal)
+                .padding(.vertical, 8)
+                .background(.regularMaterial)
+            }
             .navigationTitle(plan.name ?? "Tag")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -2330,7 +2348,7 @@ private struct DayPlanSheet: View {
                     Button("Abbrechen") { dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Tag starten") { onStart() }
+                    Button("Tag starten") { onStart(timeScale) }
                 }
             }
         }

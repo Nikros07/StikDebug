@@ -99,8 +99,33 @@ struct DayStep: Codable, Identifiable {
         MotionMode.fromFile(modus)
     }
 
-    // Sekunden bis zur angegebenen Uhrzeit heute; negativ oder nil = sofort
-    func secondsUntilStart(now: Date = Date()) -> Double? {
+    // Minuten seit Mitternacht (nil, wenn keine Uhrzeit angegeben ist)
+    var minutesOfDay: Int? {
+        guard let zeit else { return nil }
+        let parts = zeit.split(separator: ":")
+        guard parts.count >= 2, let hour = Int(parts[0]), let minute = Int(parts[1]) else { return nil }
+        return hour * 60 + minute
+    }
+
+    // Wie viele Tage nach dem Start jeder Schritt liegt: Wird die Uhrzeit kleiner als beim Schritt davor, zählt er zum nächsten Tag.
+    static func dayOffsets(for steps: [DayStep]) -> [Int] {
+        var offsets: [Int] = []
+        var offset = 0
+        var previous: Int?
+        for step in steps {
+            if let minutes = step.minutesOfDay {
+                if let previous, minutes < previous {
+                    offset += 1
+                }
+                previous = minutes
+            }
+            offsets.append(offset)
+        }
+        return offsets
+    }
+
+    // Sekunden bis zur angegebenen Uhrzeit (am heutigen Tag plus dayOffset Tage); negativ oder nil = sofort
+    func secondsUntilStart(now: Date = Date(), dayOffset: Int = 0) -> Double? {
         guard let zeit else { return nil }
         let parts = zeit.split(separator: ":")
         guard parts.count >= 2, let hour = Int(parts[0]), let minute = Int(parts[1]) else { return nil }
@@ -109,7 +134,7 @@ struct DayStep: Codable, Identifiable {
         components.minute = minute
         components.second = 0
         guard let target = Calendar.current.date(from: components) else { return nil }
-        return target.timeIntervalSince(now)
+        return target.timeIntervalSince(now) + Double(dayOffset) * 86400
     }
 }
 
