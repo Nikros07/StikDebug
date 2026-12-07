@@ -233,6 +233,7 @@ struct MainTabView: View {
                 coordinate.longitude,
                 pairingFile.path
             )
+            let help: String? = code == 0 ? nil : LocationErrorHelp.text(for: code, targetIP: DeviceConnectionContext.targetIPAddress)
 
             DispatchQueue.main.async {
                 if code == 0 {
@@ -257,8 +258,8 @@ struct MainTabView: View {
                     )
                 } else {
                     showAlert(
-                        title: "Location Simulation Failed".localized,
-                        message: "Could not simulate location from URL (error \(code)). Make sure the device is connected and the DDI is mounted.",
+                        title: "Standort konnte nicht gesetzt werden",
+                        message: help ?? "Could not simulate location from URL (error \(code)). Make sure the device is connected and the DDI is mounted.",
                         showOk: true
                     )
                 }

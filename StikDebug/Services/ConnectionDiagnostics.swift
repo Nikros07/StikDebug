@@ -169,7 +169,7 @@ enum ConnectionDiagnostics {
     static func connectedNotice(targetIP: String, conditions: NetworkConditions?) -> String? {
         guard targetIP == DeviceConnectionContext.defaultTargetIPAddress,
               let conditions, !conditions.wifi, !conditions.cellular else { return nil }
-        return String(localized: "Connected over Airplane Mode. You can now disable Airplane Mode if you wish, StikDebug will remain connected.")
+        return "Über den Flugmodus verbunden. Du kannst den Flugmodus jetzt ausschalten, StikDebug bleibt verbunden."
     }
 
     static func networkConditions() -> NetworkConditions? {

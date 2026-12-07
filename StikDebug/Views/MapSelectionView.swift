@@ -759,6 +759,7 @@ struct LocationSimulationView: View {
     @AppStorage("routePace") private var routePaceRaw: String = MotionMode.walk.rawValue
     @AppStorage("fuelStop") private var fuelStopEnabled: Bool = true
     @State private var panel: ControlPanel = .place
+    @State private var waitingForAirplane = false
 
     private enum ControlPanel: Hashable {
         case place, route, day
@@ -1034,6 +1035,10 @@ struct LocationSimulationView: View {
                     if isImportingCoordinates {
                         ProgressView("Importing coordinates…")
                             .font(.footnote)
+                    }
+
+                    if waitingForAirplane {
+                        airplaneWaitPanel
                     }
 
                     if isRouteRunning {
@@ -1523,6 +1528,24 @@ struct LocationSimulationView: View {
         .disabled(isRouteRunning)
     }
 
+    // Nur Mobilfunk: die App versucht im Takt zu verbinden, bis der Flugmodus an ist
+    private var airplaneWaitPanel: some View {
+        VStack(spacing: 8) {
+            Label("Warte auf Verbindung", systemImage: "airplane")
+                .font(.headline)
+            Text("Du hast nur Mobilfunk. Lass LocalDevVPN an und schalte jetzt den Flugmodus ein. Sobald die Verbindung steht, setzt die App den Standort. Danach kannst du den Flugmodus wieder ausschalten.")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+            ProgressView()
+            Button("Abbrechen") {
+                LocationErrorHelp.cancelWait = true
+            }
+            .buttonStyle(.bordered)
+        }
+    }
+
     private var panelPicker: some View {
         Picker("Bereich", selection: $panel) {
             Text("Ort").tag(ControlPanel.place)
@@ -1720,11 +1743,12 @@ struct LocationSimulationView: View {
     private func simulate() {
         guard pairingExists, let coord = coordinate, !isBusy else { return }
         runLocationCommand(
-            errorTitle: "Simulation Failed",
+            errorTitle: "Standort konnte nicht gesetzt werden",
             errorMessage: { code in
                 "Could not simulate location (error \(code)). Make sure the device is connected and the DDI is mounted."
             },
-            operation: { locationUpdateCode(for: coord) }
+            operation: { locationUpdateCode(for: coord) },
+            waitForAirplane: true
         ) {
             routePlaybackCoordinate = nil
             beginBackgroundTask()
@@ -1743,11 +1767,12 @@ struct LocationSimulationView: View {
         stopResendLoop()
         cancelRoutePlayback(resetMarker: false)
         runLocationCommand(
-            errorTitle: "Route Simulation Failed",
+            errorTitle: "Route konnte nicht gestartet werden",
             errorMessage: { code in
                 "Could not start route simulation (error \(code)). Make sure the device is connected and the DDI is mounted."
             },
-            operation: { locationUpdateCode(for: firstCoordinate) }
+            operation: { locationUpdateCode(for: firstCoordinate) },
+            waitForAirplane: true
         ) {
             beginBackgroundTask()
             let routeID = LocationSimulationSession.shared.startRoute(
@@ -1764,20 +1789,41 @@ struct LocationSimulationView: View {
         errorTitle: String,
         errorMessage: @escaping (Int32) -> String,
         operation: @escaping () -> Int32,
+        waitForAirplane: Bool = false,
         onSuccess: @escaping () -> Void
     ) {
         isBusy = true
+        let targetIP = deviceIP
         LocationSimulationCommandQueue.shared.async {
-            let code = operation()
+            var attemptCode = operation()
+            // Nur Mobilfunk: auf den Flugmodus warten und alle 2 Sekunden neu versuchen (bis zu 2 Minuten)
+            if waitForAirplane, attemptCode == 3,
+               let conditions = ConnectionDiagnostics.networkConditions(), conditions.cellular, !conditions.wifi {
+                LocationErrorHelp.cancelWait = false
+                DispatchQueue.main.async { waitingForAirplane = true }
+                let deadline = Date().addingTimeInterval(120)
+                while attemptCode != 0 && Date() < deadline && !LocationErrorHelp.cancelWait {
+                    Thread.sleep(forTimeInterval: 2)
+                    attemptCode = operation()
+                }
+                DispatchQueue.main.async { waitingForAirplane = false }
+            }
+            let code = attemptCode
+            // Ursache prüfen, solange wir noch im Hintergrund sind (dauert kurz)
+            let help: String? = code == 0 ? nil : LocationErrorHelp.text(for: code, targetIP: targetIP)
             DispatchQueue.main.async {
                 isBusy = false
+                if code != 0 && LocationErrorHelp.cancelWait {
+                    LocationErrorHelp.cancelWait = false
+                    return
+                }
                 if code == 0 {
                     connectionErrorMessage = nil
                     onSuccess()
                 } else {
                     alertTitle = errorTitle
-                    alertMessage = errorMessage(code)
-                    connectionErrorMessage = "Code \(code): \(alertMessage)"
+                    alertMessage = help ?? errorMessage(code)
+                    connectionErrorMessage = "Code \(code): \(errorMessage(code))"
                     locationConnectionNotice = nil
                     showAlert = true
                 }
