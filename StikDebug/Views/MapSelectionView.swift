@@ -1101,7 +1101,7 @@ struct LocationSimulationView: View {
                 .accessibilityLabel("Import Coordinates")
             }
             ToolbarItem(placement: .topBarTrailing) {
-                TextField("Search location...", text: $searchText)
+                TextField("Ort oder Koordinaten …", text: $searchText)
                     .padding(.leading, 6)
                     .autocorrectionDisabled()
                     .submitLabel(.go)
@@ -1250,8 +1250,24 @@ struct LocationSimulationView: View {
         }
     }
 
+    // "48,1374 11,5755" oder "48,1374; 11,5755" (deutsches Dezimalkomma) wird zu "48.1374, 11.5755"
+    private func normalizedCoordinateSearch(_ text: String) -> String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let pattern = #"^(-?\d{1,3}),(\d+)[\s;]+(-?\d{1,3}),(\d+)$"#
+        guard let regex = try? NSRegularExpression(pattern: pattern),
+              let match = regex.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)),
+              match.numberOfRanges == 5 else {
+            return text
+        }
+        func group(_ index: Int) -> String {
+            guard let range = Range(match.range(at: index), in: trimmed) else { return "" }
+            return String(trimmed[range])
+        }
+        return "\(group(1)).\(group(2)), \(group(3)).\(group(4))"
+    }
+
     private func applyCoordinatesFromSearchText() {
-        let importedCoordinates = CoordinateImportParser.parseInline(searchText)
+        let importedCoordinates = CoordinateImportParser.parseInline(normalizedCoordinateSearch(searchText))
         guard !importedCoordinates.isEmpty else { return }
 
         searchText = ""
