@@ -1107,8 +1107,12 @@ struct LocationSimulationView: View {
                     .padding(.leading, 6)
                     .autocorrectionDisabled()
                     .submitLabel(.go)
-                    .onChange(of: searchText) { _, newValue in
+                    .onChange(of: searchText) { oldValue, newValue in
                         searchCompleter.update(query: newValue)
+                        // Eingefügte Koordinaten sofort übernehmen (der Text springt um mehrere Zeichen auf einmal)
+                        if newValue.count - oldValue.count >= 6, !CoordinateText.lines(from: newValue).isEmpty {
+                            applyCoordinatesFromSearchText()
+                        }
                     }
                     .onSubmit {
                         applyCoordinatesFromSearchText()
@@ -1269,12 +1273,30 @@ struct LocationSimulationView: View {
     }
 
     private func applyCoordinatesFromSearchText() {
-        let importedCoordinates = CoordinateImportParser.parseInline(normalizedCoordinateSearch(searchText))
+        let lines = CoordinateText.lines(from: searchText)
+        let input = lines.isEmpty ? normalizedCoordinateSearch(searchText) : lines.joined(separator: "
+")
+        let importedCoordinates = CoordinateImportParser.parseInline(input)
         guard !importedCoordinates.isEmpty else { return }
 
         searchText = ""
         searchCompleter.results = []
         applyImportedCoordinates(importedCoordinates, sourceName: "Imported")
+    }
+
+    // Koordinaten aus dem Text der Zwischenablage übernehmen (eine Zeile = Ort, mehrere Zeilen = Route)
+    private func pasteCoordinates(_ text: String) {
+        let lines = CoordinateText.lines(from: text)
+        let input = lines.isEmpty ? normalizedCoordinateSearch(text) : lines.joined(separator: "
+")
+        let coordinates = CoordinateImportParser.parseInline(input)
+        guard !coordinates.isEmpty else {
+            alertTitle = "Keine Koordinaten gefunden"
+            alertMessage = "Im eingefügten Text stehen keine Koordinaten. Beispiel: 48.137430, 11.575490"
+            showAlert = true
+            return
+        }
+        applyImportedCoordinates(coordinates, sourceName: "Eingefügt")
     }
 
     private func importCoordinates(_ result: Result<[URL], Error>) {
@@ -1430,6 +1452,16 @@ struct LocationSimulationView: View {
             Text("Tap map to drop pin")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
+
+            PasteButton(payloadType: String.self) { strings in
+                if let text = strings.first {
+                    pasteCoordinates(text)
+                }
+            }
+            .buttonBorderShape(.capsule)
+            .labelStyle(.titleAndIcon)
+            .tint(.blue)
+            .disabled(isRouteRunning || isBusy)
         }
     }
 
