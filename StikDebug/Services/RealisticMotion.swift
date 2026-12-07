@@ -13,15 +13,19 @@ struct MotionSample {
 }
 
 enum MotionMode: String, CaseIterable, Identifiable {
-    case walk, jog, bike, scooter, car, train
+    case walk, jog, bike, scooter, car, race, train
 
     var id: String { rawValue }
 
+    // Fahrzeuge, die Straßen-Routing nutzen
+    var isDriving: Bool { self == .car || self == .race }
+
     // Auswahl in der App (scooter und train nur ueber Tagesplan-Dateien)
-    static var selectable: [MotionMode] { [.walk, .jog, .bike, .car] }
+    static var selectable: [MotionMode] { [.walk, .jog, .bike, .car, .race] }
 
     var title: String {
         switch self {
+        case .race: return "Rennen"
         case .walk: return "Gehen"
         case .jog: return "Joggen"
         case .bike: return "Rad"
@@ -33,6 +37,7 @@ enum MotionMode: String, CaseIterable, Identifiable {
 
     var icon: String {
         switch self {
+        case .race: return "flag.checkered"
         case .walk: return "figure.walk"
         case .jog: return "figure.run"
         case .bike: return "bicycle"
@@ -45,6 +50,7 @@ enum MotionMode: String, CaseIterable, Identifiable {
     // Kurze Erklärung für die Oberfläche
     var hint: String {
         switch self {
+        case .race: return "Rennen: 130 km/h Dauertempo, auch in der Stadt, ohne Ampeln. Bremst nur vor engen Kurven, optional mit Tankstopp."
         case .walk: return "Gehen: 5 km/h auf Fußwegen, bleibt manchmal an Kreuzungen stehen."
         case .jog: return "Joggen: etwa 10 km/h auf Fußwegen, bleibt selten stehen."
         case .bike: return "Rad: etwa 16 km/h (Fußweg-Routing), hält öfter an Ampeln."
@@ -57,6 +63,7 @@ enum MotionMode: String, CaseIterable, Identifiable {
     // Wunschgeschwindigkeit in m/s
     var baseSpeed: Double {
         switch self {
+        case .race: return 36.1
         case .walk: return 1.4
         case .jog: return 2.7
         case .bike: return 4.5
@@ -69,6 +76,7 @@ enum MotionMode: String, CaseIterable, Identifiable {
     // mittleres Tempo inklusive Stopps (nur fuer die ETA-Anzeige)
     var averageSpeed: Double {
         switch self {
+        case .race: return 24.0
         case .walk: return 1.3
         case .jog: return 2.5
         case .bike: return 4.0
@@ -80,6 +88,7 @@ enum MotionMode: String, CaseIterable, Identifiable {
 
     var accel: Double {
         switch self {
+        case .race: return 5.5
         case .walk: return 0.9
         case .jog: return 1.0
         case .bike, .scooter: return 0.8
@@ -90,6 +99,7 @@ enum MotionMode: String, CaseIterable, Identifiable {
 
     var decel: Double {
         switch self {
+        case .race: return 8.0
         case .walk: return 1.4
         case .jog: return 1.8
         case .bike, .scooter: return 1.5
@@ -101,6 +111,7 @@ enum MotionMode: String, CaseIterable, Identifiable {
     // erlaubte Querbeschleunigung in Kurven
     var lateralAccel: Double {
         switch self {
+        case .race: return 8.5
         case .walk, .jog: return 3.0
         case .bike, .scooter: return 2.5
         case .car: return 2.0
@@ -111,6 +122,7 @@ enum MotionMode: String, CaseIterable, Identifiable {
     // relative Temposchwankung entlang der Strecke
     var speedVariation: Double {
         switch self {
+        case .race: return 0.04
         case .walk: return 0.10
         case .jog: return 0.08
         case .bike, .scooter: return 0.08
@@ -122,6 +134,7 @@ enum MotionMode: String, CaseIterable, Identifiable {
     // Abstand zwischen Kreuzungen/Ampeln in Metern
     var crossingSpacing: ClosedRange<Double> {
         switch self {
+        case .race: return 400...800
         case .walk: return 120...300
         case .jog: return 150...350
         case .bike, .scooter: return 200...500
@@ -133,6 +146,7 @@ enum MotionMode: String, CaseIterable, Identifiable {
     // Wahrscheinlichkeit, an einer Kreuzung wirklich zu halten (Rot)
     var stopChance: Double {
         switch self {
+        case .race: return 0.0
         case .walk: return 0.30
         case .jog: return 0.25
         case .bike, .scooter: return 0.45
@@ -144,6 +158,7 @@ enum MotionMode: String, CaseIterable, Identifiable {
     // Wartezeit in Sekunden, gleichverteilt (Reste der Rotphase)
     var waitRange: ClosedRange<Double> {
         switch self {
+        case .race: return 1...2
         case .walk: return 3...45
         case .jog: return 3...40
         case .bike, .scooter: return 3...50
@@ -154,6 +169,7 @@ enum MotionMode: String, CaseIterable, Identifiable {
 
     var smoothingPasses: Int {
         switch self {
+        case .race: return 2
         case .walk, .jog: return 1
         case .bike, .scooter: return 2
         case .car: return 2
@@ -164,6 +180,7 @@ enum MotionMode: String, CaseIterable, Identifiable {
     // Wie weit die Position höchstens seitlich vom Weg abweichen darf (Meter bei normaler Stärke)
     var maxCrossOffset: Double {
         switch self {
+        case .race: return 2.5
         case .walk, .jog: return 1.5
         case .bike, .scooter: return 1.5
         case .car: return 2.0
@@ -174,6 +191,7 @@ enum MotionMode: String, CaseIterable, Identifiable {
     // Streuung des langsamen Positionsrauschens in Metern
     var slowNoiseSigma: Double {
         switch self {
+        case .race: return 2.2
         case .walk, .jog: return 1.8
         case .bike, .scooter: return 1.8
         case .car, .train: return 2.2
@@ -188,6 +206,7 @@ enum MotionMode: String, CaseIterable, Identifiable {
         case "bike", "rad", "fahrrad": return .bike
         case "scooter", "e-scooter", "escooter": return .scooter
         case "car", "auto", "taxi": return .car
+        case "race", "rennen", "racing": return .race
         case "train", "bahn", "s-bahn", "sbahn", "ubahn", "u-bahn": return .train
         default: return .walk
         }
@@ -408,7 +427,8 @@ enum RealisticMotion {
 
         // Persönlicher Faktor für diese Fahrt (manche gehen oder fahren schneller)
         var personal = min(max(1.0 + 0.09 * gauss.next(), 0.82), 1.18)
-        if mode == .car { personal = min(max(personal, 0.9), 1.06) }
+        if mode.isDriving { personal = min(max(personal, 0.9), 1.06) }
+        if mode == .race { personal = min(max(personal, 0.97), 1.03) }
         personal *= speedFactor
 
         // Wunschtempo mit langsamer Schwankung entlang der Strecke

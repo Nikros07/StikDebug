@@ -757,6 +757,7 @@ struct LocationSimulationView: View {
     @State private var routePolyline: MKPolyline?
     @State private var routePlaybackSamples: [RoutePlaybackSample] = []
     @AppStorage("routePace") private var routePaceRaw: String = MotionMode.walk.rawValue
+    @AppStorage("fuelStop") private var fuelStopEnabled: Bool = true
     @AppStorage("motionIntensity") private var motionIntensityRaw: String = MotionIntensity.normal.rawValue
     @State private var routeFromSearch = false
     @State private var dayPlan: DayPlan?
@@ -1450,6 +1451,12 @@ struct LocationSimulationView: View {
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
 
+            if routeMode == .race {
+                Toggle("Tankstopp unterwegs (3–8 min)", isOn: $fuelStopEnabled)
+                    .font(.subheadline)
+                    .disabled(isRouteRunning)
+            }
+
             Picker("Bewegung", selection: $motionIntensityRaw) {
                 ForEach(MotionIntensity.allCases) { level in
                     Text(level.title).tag(level.rawValue)
@@ -1691,7 +1698,7 @@ struct LocationSimulationView: View {
         request.source = MKMapItem(placemark: MKPlacemark(coordinate: routeStart))
         request.destination = MKMapItem(placemark: MKPlacemark(coordinate: routeEnd))
         request.requestsAlternateRoutes = false
-        request.transportType = (routeMode == nil || routeMode == .car) ? .automobile : .walking
+        request.transportType = (routeMode?.isDriving ?? true) ? .automobile : .walking
         routeFromSearch = true
 
         routeLoadTask = Task {
@@ -1947,7 +1954,7 @@ struct LocationSimulationView: View {
         request.source = MKMapItem(placemark: MKPlacemark(coordinate: start))
         request.destination = MKMapItem(placemark: MKPlacemark(coordinate: end))
         request.requestsAlternateRoutes = false
-        request.transportType = mode == .car ? .automobile : .walking
+        request.transportType = mode.isDriving ? .automobile : .walking
 
         if let response = try? await MKDirections(request: request).calculate(),
            let route = response.routes.first {
@@ -1961,7 +1968,53 @@ struct LocationSimulationView: View {
         return [start, end]
     }
 
+    // Rennen mit Tankstopp: bis zur Tankstelle fahren, dort stehen bleiben, dann zurück auf die Route.
+    private func startFuelRoutePlayback(path: [CLLocationCoordinate2D], mode: MotionMode, routeID: UUID) {
+        let intensity = motionIntensity.factor
+        routePlaybackTask = Task {
+            var stages: [(String?, [MotionSample])] = []
+            if let stop = await FuelStop.find(along: path) {
+                let toStation = await travelPath(from: path[stop.index], to: stop.station, mode: mode)
+                let back = await travelPath(from: stop.station, to: path[stop.rejoinIndex], mode: mode)
+                let first = Array(path[0...stop.index]) + toStation.dropFirst()
+                let second = back + Array(path[stop.rejoinIndex...]).dropFirst()
+                let stay = Double.random(in: 180...480)
+                let name = stop.name ?? "Tankstelle"
+                stages = [
+                    ("Fährt zur Tankstelle: \(name)", RealisticMotion.samples(route: first, mode: mode, intensity: intensity)),
+                    ("Tankstopp: \(name), etwa \(Int((stay / 60).rounded())) min", RealisticMotion.idle(at: stop.station, seconds: stay, intensity: intensity)),
+                    ("Weiter auf der Route", RealisticMotion.samples(route: second, mode: mode, intensity: intensity))
+                ]
+            } else {
+                stages = [(nil, RealisticMotion.samples(route: path, mode: mode, intensity: intensity))]
+            }
+
+            var lastCoordinate = path.first
+            for (status, samples) in stages {
+                await MainActor.run { dayStatus = status }
+                guard await playMotion(samples, routeID: routeID) else { return }
+                if let last = samples.last { lastCoordinate = last.coordinate }
+            }
+
+            await MainActor.run {
+                guard LocationSimulationSession.shared.isCurrentRoute(routeID) else { return }
+                routePlaybackTask = nil
+                dayStatus = nil
+                LocationSimulationSession.shared.clearRoute()
+                if let lastCoordinate {
+                    routePlaybackCoordinate = lastCoordinate
+                    startResendLoop(with: lastCoordinate)
+                }
+            }
+        }
+    }
+
     private func startRoutePlayback(routeID: UUID) {
+        if let mode = routeMode, mode == .race, fuelStopEnabled,
+           let plan = routePlan, plan.displayCoordinates.count > 10 {
+            startFuelRoutePlayback(path: plan.displayCoordinates, mode: mode, routeID: routeID)
+            return
+        }
         var playbackSamples = routePlaybackSamples
         if let mode = routeMode, let plan = routePlan, let startCoordinate = plan.displayCoordinates.first {
             let generated = RealisticMotion.samples(
