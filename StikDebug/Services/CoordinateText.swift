@@ -97,7 +97,7 @@ enum CoordinateText {
 
     private static func hemispherePair(_ text: String) -> (Double, Double)? {
         // Grad, Minuten, Sekunden: 48°08'14.7"N
-        let dmsPattern = #"([NSEWO])?\s*(\d{1,3}(?:[.,]\d+)?)\s*[°º]\s*(?:(\d{1,2}(?:[.,]\d+)?)\s*['′’]\s*)?(?:(\d{1,2}(?:[.,]\d+)?)\s*(?:"|″|”|''|′′|’’)\s*)?([NSEWO])?"#
+        let dmsPattern = #"([NSEWO])?\s*(\d{1,3}(?:[.,]\d+)?)\s*[°º]\s*(?:(\d{1,2}(?:[.,]\d+)?)\s*['′’]\s*)?(?:(\d{1,2}(?:[.,]\d+)?)\s*(?:"|″|”|''|′′|’’)\s*)?(?:\s*([NSEWO])\b(?!\s*\d))?"#
         var parts: [Part] = []
         for found in matches(dmsPattern, in: text) where found.count >= 6 {
             guard let degrees = number(found[2]) else { continue }

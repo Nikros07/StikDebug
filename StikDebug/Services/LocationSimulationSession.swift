@@ -22,10 +22,26 @@ final class LocationSimulationSession: ObservableObject {
         }
     }
 
+    // Nach 4 Stunden ohne neue Aktion geht die App von selbst zurück zum echten Standort
+    private var resendStartedAt = Date()
+    private let autoRestoreAfter: TimeInterval = 4 * 3600
+
+    private func autoRestoreRealLocation() {
+        stop()
+        LocationSimulationCommandQueue.shared.async { _ = clear_simulated_location() }
+    }
+
     func startResending(at coordinate: CLLocationCoordinate2D, _ operation: @escaping () -> Void) {
         start(at: coordinate)
+        resendStartedAt = Date()
         resendTimer?.invalidate()
-        let timer = Timer(timeInterval: 4, repeats: true) { _ in operation() }
+        let timer = Timer(timeInterval: 4, repeats: true) { [weak self] _ in
+            if let self, Date().timeIntervalSince(self.resendStartedAt) > self.autoRestoreAfter {
+                self.autoRestoreRealLocation()
+                return
+            }
+            operation()
+        }
         RunLoop.main.add(timer, forMode: .common)
         resendTimer = timer
     }

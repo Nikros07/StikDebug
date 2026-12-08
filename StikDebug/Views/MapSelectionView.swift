@@ -758,6 +758,8 @@ struct LocationSimulationView: View {
     @State private var routePlaybackSamples: [RoutePlaybackSample] = []
     @AppStorage("routePace") private var routePaceRaw: String = MotionMode.walk.rawValue
     @AppStorage("fuelStop") private var fuelStopEnabled: Bool = true
+    // 0 = Standardtempo des Modus, sonst Wunschtempo in km/h (nur Auto und Rennen)
+    @AppStorage("routeSpeedKmh") private var routeSpeedKmh: Double = 0
     @State private var panel: ControlPanel = .place
     @State private var waitingForAirplane = false
     @StateObject private var locationProbe = LocationProbe()
@@ -793,6 +795,16 @@ struct LocationSimulationView: View {
             return "Noch \(days) \(unit) gültig"
         }
         return "Noch \(max(Int(seconds / 3600), 1)) Std. gültig"
+    }
+
+    // Tempo-Regler: Faktor auf das Standardtempo (Rennen 130 km/h, Auto 50 km/h Basis)
+    private func motionSpeedFactor(for mode: MotionMode) -> Double {
+        guard routeSpeedKmh >= 30 else { return 1.0 }
+        switch mode {
+        case .race: return routeSpeedKmh / 130.0
+        case .car: return routeSpeedKmh / 50.0
+        default: return 1.0
+        }
     }
 
     private var motionHint: String {
@@ -886,10 +898,12 @@ struct LocationSimulationView: View {
             unit: UnitLength.kilometers
         ).formatted(.measurement(width: .abbreviated, usage: .road))
         let etaSeconds: Double
-        if routeMode == .car {
+        if routeMode == .car && routeSpeedKmh >= 30 {
+            etaSeconds = routePlan.distance / (routeSpeedKmh / 3.6) * 1.1
+        } else if routeMode == .car {
             etaSeconds = routePlan.expectedTravelTime * 1.15
         } else {
-            etaSeconds = routeMode.map { routePlan.distance / $0.averageSpeed } ?? routePlan.expectedTravelTime
+            etaSeconds = routeMode.map { routePlan.distance / ($0.averageSpeed * motionSpeedFactor(for: $0)) } ?? routePlan.expectedTravelTime
         }
         let durationText = Self.routeDurationFormatter.string(from: etaSeconds)
         if let durationText, !durationText.isEmpty {
@@ -1137,9 +1151,11 @@ struct LocationSimulationView: View {
         .onChange(of: showDaySheet) { _, shown in
             if shown { panel = .day }
         }
-        .onChange(of: routePaceRaw) { _, _ in
+        .onChange(of: routePaceRaw) { old, new in
             // Routen aus der Suche passend zur neuen Fortbewegung neu berechnen (Importe bleiben unverändert)
-            if routeFromSearch && !isRouteRunning && !isBusy && routeStartSelection != nil && routeEndSelection != nil {
+            let oldDriving = old == "road" || MotionMode(rawValue: old)?.isDriving == true
+            let newDriving = new == "road" || MotionMode(rawValue: new)?.isDriving == true
+            if oldDriving != newDriving && routeFromSearch && !isRouteRunning && !isBusy && routeStartSelection != nil && routeEndSelection != nil {
                 refreshRoute()
             }
         }
@@ -1212,11 +1228,9 @@ struct LocationSimulationView: View {
         }
         .onDisappear {
             locationConnectionNotice = nil
-            routeLoadTask?.cancel()
-            routeLoadTask = nil
-            routeSpeedPrefetchTask?.cancel()
-            routeSpeedPrefetchTask = nil
-            endBackgroundTask()
+            if !isRouteRunning {
+                endBackgroundTask()
+            }
         }
     }
 
@@ -1475,12 +1489,36 @@ struct LocationSimulationView: View {
                 .disabled(isRouteRunning || isBusy)
                 .accessibilityLabel("Pin entfernen")
             }
+
+            flightMenu(pin: coord)
         } else {
             Text("Tippe auf die Karte, suche oben oder füge Koordinaten ein")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
 
             pasteCoordinatesButton
+
+            flightMenu(pin: nil)
+        }
+    }
+
+    // Flug: nur sichtbar, wenn schon ein Ort gesetzt ist (von dort geht es los)
+    @ViewBuilder
+    private func flightMenu(pin: CLLocationCoordinate2D?) -> some View {
+        if hasActiveSimulation && !isRouteRunning {
+            Menu {
+                if let pin {
+                    Button("Zum Pin fliegen") { startFlight(to: pin, name: "Pin") }
+                }
+                ForEach(FlightPath.popular) { place in
+                    Button(place.name) { startFlight(to: place.coordinate, name: place.name) }
+                }
+            } label: {
+                Label("Fliegen nach …", systemImage: "airplane")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.bordered)
+            .disabled(!pairingExists || isBusy)
         }
     }
 
@@ -1523,6 +1561,30 @@ struct LocationSimulationView: View {
                     set: { routePaceRaw = $0 ? "road" : MotionMode.car.rawValue }
                 ))
                 .font(.subheadline)
+            }
+
+            if routeMode == .car || routeMode == .race {
+                VStack(spacing: 2) {
+                    HStack {
+                        Text("Tempo")
+                        Spacer()
+                        Text(routeSpeedKmh >= 30 ? "\(Int(routeSpeedKmh)) km/h" : "Standard")
+                            .foregroundStyle(.secondary)
+                        if routeSpeedKmh >= 30 {
+                            Button("Standard") { routeSpeedKmh = 0 }
+                                .font(.caption)
+                        }
+                    }
+                    .font(.subheadline)
+                    Slider(
+                        value: Binding(
+                            get: { routeSpeedKmh >= 30 ? routeSpeedKmh : (routeMode == .race ? 130 : 50) },
+                            set: { routeSpeedKmh = ($0 / 5).rounded() * 5 }
+                        ),
+                        in: 30...130,
+                        step: 5
+                    )
+                }
             }
 
             if routeMode == .race {
@@ -1821,6 +1883,7 @@ struct LocationSimulationView: View {
         onSuccess: @escaping () -> Void
     ) {
         isBusy = true
+        LocationErrorHelp.cancelWait = false
         let targetIP = deviceIP
         LocationSimulationCommandQueue.shared.async {
             var attemptCode = operation()
@@ -1865,6 +1928,8 @@ struct LocationSimulationView: View {
         routeLoadTask = nil
         routeSpeedPrefetchTask?.cancel()
         routeSpeedPrefetchTask = nil
+        isLoadingRoute = false
+        isPrefetchingRouteSpeeds = false
         cancelRoutePlayback(resetMarker: true)
         stopResendLoop()
         dayStatus = nil
@@ -1916,6 +1981,7 @@ struct LocationSimulationView: View {
 
     private func applySelection(_ coordinate: CLLocationCoordinate2D) {
         guard !isRouteRunning else { return }
+        if hasRouteContext && panel != .place { return }
         if hasRouteContext {
             resetRouteSelection()
         }
@@ -2063,6 +2129,43 @@ struct LocationSimulationView: View {
         showDaySheet = true
     }
 
+    // Flug vom aktuell gesetzten Ort zum Ziel (gerade Linie, etwa 800 km/h)
+    private func startFlight(to target: CLLocationCoordinate2D, name: String) {
+        guard pairingExists, !isBusy else { return }
+        guard let origin = simulatedCoordinate ?? routePlaybackCoordinate ?? LocationSimulationSession.shared.coordinate else {
+            alertTitle = "Flug"
+            alertMessage = "Setze zuerst einen Ort, von dem du abfliegst."
+            showAlert = true
+            return
+        }
+        let motion = FlightPath.samples(from: origin, to: target)
+        guard motion.count > 1 else {
+            alertTitle = "Flug"
+            alertMessage = "Start und Ziel sind zu nah beieinander oder genau gegenüber."
+            showAlert = true
+            return
+        }
+        stopResendLoop()
+        cancelRoutePlayback(resetMarker: false)
+        beginBackgroundTask()
+        let routeID = LocationSimulationSession.shared.startRoute(at: origin, coordinates: [origin, target])
+        simulatedCoordinate = nil
+        routePlaybackCoordinate = origin
+        let minutes = Int((FlightPath.duration(from: origin, to: target) / 60).rounded())
+        dayStatus = "Flug nach \(name), etwa \(minutes) min"
+        routePlaybackTask = Task {
+            let finished = await playMotion(motion, routeID: routeID)
+            await MainActor.run {
+                guard finished, LocationSimulationSession.shared.isCurrentRoute(routeID) else { return }
+                routePlaybackTask = nil
+                LocationSimulationSession.shared.clearRoute()
+                dayStatus = nil
+                routePlaybackCoordinate = target
+                startResendLoop(with: target)
+            }
+        }
+    }
+
     private func startDay(_ plan: DayPlan, timeScale: Double = 1.0) {
         guard pairingExists, !isBusy else { return }
         guard let first = plan.schritte.first?.targetCoordinate else {
@@ -2120,7 +2223,11 @@ struct LocationSimulationView: View {
                 if index > 0, let here = current, let target = step.targetCoordinate {
                     let separation = CLLocation(latitude: here.latitude, longitude: here.longitude)
                         .distance(from: CLLocation(latitude: target.latitude, longitude: target.longitude))
-                    if separation > 25 {
+                    if separation > 25 && ["flug", "plane", "flight"].contains((step.modus ?? "").lowercased()) {
+                        await MainActor.run { dayStatus = "\(label) – Flug" }
+                        let flight = FlightPath.samples(from: here, to: target)
+                        guard await playMotion(flight, routeID: routeID, timeScale: timeScale) else { return }
+                    } else if separation > 25 {
                         await MainActor.run { dayStatus = "\(label) – \(mode.title)" }
                         let path = await travelPath(from: here, to: target, mode: mode)
                         if mode == .race, fuelStopEnabled,
@@ -2161,11 +2268,15 @@ struct LocationSimulationView: View {
                 routePlaybackTask = nil
                 DayRunStore.clear()
                 LocationSimulationSession.shared.clearRoute()
-                dayStatus = "Tag beendet. Der Ort bleibt gesetzt; mit „Echter Standort“ zurücksetzen."
+                dayStatus = nil
                 if let current {
                     routePlaybackCoordinate = current
                     startResendLoop(with: current)
                 }
+                alertTitle = "Tag beendet"
+                alertMessage = "Dein echter Standort wird wieder hergestellt."
+                showAlert = true
+                clear()
             }
         }
     }
@@ -2261,12 +2372,13 @@ struct LocationSimulationView: View {
     // Rennen mit Tankstopp: bis zur Tankstelle fahren, dort stehen bleiben, dann zurück auf die Route.
     private func startFuelRoutePlayback(path: [CLLocationCoordinate2D], mode: MotionMode, routeID: UUID) {
         let intensity = motionIntensity.factor
+        let speedFactor = motionSpeedFactor(for: mode)
         routePlaybackTask = Task {
             var stages: [(String?, [MotionSample])] = []
-            if let fuel = await fuelStages(path: path, mode: mode, intensity: intensity) {
+            if let fuel = await fuelStages(path: path, mode: mode, intensity: intensity, speedFactor: speedFactor) {
                 stages = fuel
             } else {
-                stages = [(nil, RealisticMotion.samples(route: path, mode: mode, intensity: intensity))]
+                stages = [(nil, RealisticMotion.samples(route: path, mode: mode, intensity: intensity, speedFactor: speedFactor))]
             }
 
             var lastCoordinate = path.first
@@ -2301,7 +2413,8 @@ struct LocationSimulationView: View {
                 route: plan.displayCoordinates,
                 mode: mode,
                 intensity: motionIntensity.factor,
-                limits: mode == .car ? speedProfile(from: routePlaybackSamples) : nil
+                limits: (mode == .car && routeSpeedKmh < 30) ? speedProfile(from: routePlaybackSamples) : nil,
+                speedFactor: motionSpeedFactor(for: mode)
             )
             if !generated.isEmpty {
                 playbackSamples = [RoutePlaybackSample(coordinate: startCoordinate, delayFromPrevious: 0)]
@@ -2312,6 +2425,7 @@ struct LocationSimulationView: View {
 
         routePlaybackTask = Task {
             var lastSuccessfulCoordinate = samplesToPlay.first?.coordinate
+            var sendFailures = 0
             let clock = ContinuousClock()
             let startTime = clock.now
             var due = Duration.zero
@@ -2329,6 +2443,12 @@ struct LocationSimulationView: View {
 
                 let code = await sendLocationUpdate(for: sample.coordinate)
                 guard LocationSimulationSession.shared.isCurrentRoute(routeID) else { return }
+                if code != 0 {
+                    sendFailures += 1
+                    if sendFailures < 5 { continue }
+                } else {
+                    sendFailures = 0
+                }
                 guard code == 0 else {
                     await MainActor.run {
                         routePlaybackTask = nil
@@ -2337,9 +2457,9 @@ struct LocationSimulationView: View {
                         if let lastSuccessfulCoordinate {
                             startResendLoop(with: lastSuccessfulCoordinate)
                         }
-                        alertTitle = "Route Simulation Failed"
-                        alertMessage = "Could not continue route simulation (error \(code))."
-                        connectionErrorMessage = "Code \(code): Could not continue route simulation."
+                        alertTitle = "Route abgebrochen"
+                        alertMessage = LocationErrorHelp.text(for: code, targetIP: deviceIP)
+                        connectionErrorMessage = "Route abgebrochen (Fehlercode \(code))"
                         locationConnectionNotice = nil
                         showAlert = true
                     }
