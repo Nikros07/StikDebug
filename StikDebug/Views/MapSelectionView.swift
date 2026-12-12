@@ -772,6 +772,8 @@ struct LocationSimulationView: View {
     @State private var dayPlan: DayPlan?
     @State private var showDaySheet = false
     @State private var dayStatus: String?
+    // 0 = ganzer Flug, sonst nur die ersten N Minuten fliegen und dann in der Luft stehen bleiben
+    @State private var flightFirstMinutes = 0
     @State private var interruptedOffered = false
 
     // nil = "Straße" (altes Verhalten: Tempo nach Tempolimit der Straße)
@@ -1507,6 +1509,13 @@ struct LocationSimulationView: View {
     private func flightMenu(pin: CLLocationCoordinate2D?) -> some View {
         if hasActiveSimulation && !isRouteRunning {
             Menu {
+                Picker("Flugdauer", selection: $flightFirstMinutes) {
+                    Text("Ganzer Flug").tag(0)
+                    Text("Nur erste 2 Min").tag(2)
+                    Text("Nur erste 5 Min").tag(5)
+                    Text("Nur erste 10 Min").tag(10)
+                }
+                Divider()
                 if let pin {
                     Button("Zum Pin fliegen") { startFlight(to: pin, name: "Pin") }
                 }
@@ -2138,7 +2147,17 @@ struct LocationSimulationView: View {
             showAlert = true
             return
         }
-        let motion = FlightPath.samples(from: origin, to: target)
+        var motion = FlightPath.samples(from: origin, to: target)
+        if flightFirstMinutes > 0 {
+            // Nur die ersten Minuten fliegen, dann bleibt der Punkt in der Luft stehen
+            var elapsed = 0.0
+            let limit = Double(flightFirstMinutes) * 60
+            motion = Array(motion.prefix { sample in
+                elapsed += sample.delay
+                return elapsed <= limit
+            })
+        }
+        let endPoint = motion.last?.coordinate ?? target
         guard motion.count > 1 else {
             alertTitle = "Flug"
             alertMessage = "Start und Ziel sind zu nah beieinander oder genau gegenüber."
@@ -2152,7 +2171,9 @@ struct LocationSimulationView: View {
         simulatedCoordinate = nil
         routePlaybackCoordinate = origin
         let minutes = Int((FlightPath.duration(from: origin, to: target) / 60).rounded())
-        dayStatus = "Flug nach \(name), etwa \(minutes) min"
+        dayStatus = flightFirstMinutes > 0
+            ? "Flug nach \(name): nur die ersten \(flightFirstMinutes) min, dann Stopp in der Luft"
+            : "Flug nach \(name), etwa \(minutes) min"
         routePlaybackTask = Task {
             let finished = await playMotion(motion, routeID: routeID)
             await MainActor.run {
@@ -2160,8 +2181,8 @@ struct LocationSimulationView: View {
                 routePlaybackTask = nil
                 LocationSimulationSession.shared.clearRoute()
                 dayStatus = nil
-                routePlaybackCoordinate = target
-                startResendLoop(with: target)
+                routePlaybackCoordinate = endPoint
+                startResendLoop(with: endPoint)
             }
         }
     }
@@ -2257,9 +2278,20 @@ struct LocationSimulationView: View {
 
                 // 4. Vor Ort bleiben
                 if let minutes = step.stayMinutes, let here = current {
-                    await MainActor.run { dayStatus = "\(label) – bleibt \(Int(minutes)) min" }
+                    // Angezeigt wird die echte Uhr: angekommen, bleibt bis, noch X min (im Zeitraffer entsprechend kürzer).
+                    let arrival = Date()
+                    let end = arrival.addingTimeInterval(minutes * 60 / max(timeScale, 1.0))
+                    let ticker = Task {
+                        while !Task.isCancelled {
+                            let text = stayStatusText(label: label, arrival: arrival, end: end)
+                            await MainActor.run { dayStatus = text }
+                            try? await Task.sleep(nanoseconds: 5_000_000_000)
+                        }
+                    }
                     let idle = RealisticMotion.idle(at: here, seconds: minutes * 60, intensity: intensity)
-                    guard await playMotion(idle, routeID: routeID, timeScale: timeScale) else { return }
+                    let stayOK = await playMotion(idle, routeID: routeID, timeScale: timeScale)
+                    ticker.cancel()
+                    guard stayOK else { return }
                 }
             }
 
@@ -2279,6 +2311,15 @@ struct LocationSimulationView: View {
                 clear()
             }
         }
+    }
+
+    // Statuszeile beim Bleiben: "angekommen 21:14 · bleibt bis 21:42 · noch 17 min" (zählt mit der echten Uhr herunter).
+    private func stayStatusText(label: String, arrival: Date, end: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH:mm"
+        let left = Int(ceil(max(0, end.timeIntervalSinceNow) / 60))
+        let remaining = left >= 1 ? "noch \(left) min" : "gleich weiter"
+        return "\(label) – angekommen \(formatter.string(from: arrival)) · bleibt bis \(formatter.string(from: end)) · \(remaining)"
     }
 
     // Spielt Positionen mit festen Zeitpunkten ab. Gibt false zurück, wenn abgebrochen wurde oder Senden mehrfach fehlschlug.
